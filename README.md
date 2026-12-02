@@ -95,11 +95,15 @@ The app is not signed by Apple, so macOS blocks it the first time. Open **System
 
 Turbo cannot translate, so a translation chosen with Turbo runs on Best.
 
-Best is heavy. On a GPU it needs about 8 GB of graphics memory; on the processor it is slow. With a smaller card, use Turbo or Balanced.
+Best is heavy. On a GPU it needs about 5 GB of graphics memory; on the processor it is slow. With a smaller card, use Turbo or Balanced.
 
 **NVIDIA GPU (Windows and Linux)**: The app runs on the processor at first. When your PC has an NVIDIA graphics card, the page offers **Download GPU support** under the models. It downloads cuBLAS 12 and cuDNN 9 from PyPI, about 1.2 GB, once, and checks each file against its checksum. On disk it takes about 1.9 GB. After that the models run on the graphics card.
 
-**Storage**: The models, the GPU support and the log are kept in `%LOCALAPPDATA%\GetSubtitles` on Windows, `~/.local/share/GetSubtitles` on Linux and `~/Library/Application Support/GetSubtitles` on macOS. The bottom of the page shows the folder, and **Open the folder** opens it. Delete the folder to free the space; the app downloads a model again when it needs it.
+**Storage**: The models, the GPU support and the log are kept in `%LOCALAPPDATA%\GetSubtitles` on Windows, `~/.local/share/GetSubtitles` on Linux and `~/Library/Application Support/GetSubtitles` on macOS. The bottom of the page shows the folder, and **Open the folder** opens it. A `README.txt` in that folder says what each file is. Delete the folder to free the space; the app downloads a model again when it needs it.
+
+**Models beside the app**: A `models` folder next to the app, with the subfolders `small`, `medium`, `large-v3-turbo` or `large-v2`, is used first and nothing is downloaded for those models. The page lists it under Storage when it holds a model.
+
+**Feedback**: Something wrong or missing? **Leave feedback** at the bottom of the page opens a mail to me, and I'll fix it right away.
 
 ## For developers
 

@@ -134,6 +134,18 @@ def models_on_disk(cache: Path) -> List[dict]:
     return found
 
 
+def models_in_folder(folder: Path) -> List[dict]:
+    """The Whisper models in a plain folder (one subfolder per model, as the app reads them first)."""
+    found = []
+    for choice, size in MODEL_SIZES.items():
+        model = Path(folder) / size
+        if not (model / "model.bin").is_file():
+            continue
+        found.append({"model": choice,
+                      "size_bytes": sum(f.stat().st_size for f in model.rglob("*") if f.is_file())})
+    return found
+
+
 def _exit_process() -> None:
     def _exit():
         time.sleep(0.1)
@@ -380,10 +392,15 @@ def create_app(engine: Optional[Engine] = None,
             if cache is None:
                 from huggingface_hub import constants
                 cache = constants.HF_HUB_CACHE
-            return {"path": str(storage_dir), "models": models_on_disk(Path(cache))}
+            beside = engine.models_dir
+            return {"path": str(storage_dir), "models": models_on_disk(Path(cache)),
+                    "beside_app": {"path": str(beside), "models": models_in_folder(beside)}}
 
         @app.post("/storage/open", dependencies=[Depends(need_token)])
-        def storage_open():
+        def storage_open(folder: str = "storage"):
+            if folder == "beside_app":
+                open_folder(engine.models_dir)
+                return {"ok": True}
             storage_dir.mkdir(parents=True, exist_ok=True)
             open_folder(storage_dir)
             return {"ok": True}

@@ -404,9 +404,14 @@ def test_open_page_counts_as_an_open_tab(open_page):
         time.sleep(0.05)
 
 
-def test_demo_shows_one_model_and_no_app_buttons(open_page):
+def test_demo_runs_one_model_and_points_to_the_app_for_the_others(open_page):
     page, _ = open_page(demo=True)
-    expect(page.locator("#models .model")).to_have_count(1)
+    expect(page.locator("#models .model")).to_have_count(4)
+    expect(page.locator("#models input:enabled")).to_have_count(1)
+    expect(page.locator("#models input:checked")).to_have_value("fast")
+    expect(page.locator("#models .model-off")).to_have_count(3)
+    link = page.locator("#models .model-off a").first
+    expect(link).to_have_attribute("href", "https://github.com/KaanGoker/GetSubtitlesApp/releases/latest")
     expect(page.locator("#demo")).to_be_visible()
     expect(page.locator("#demo-limit")).to_have_text("500")
     expect(page.locator("#privacy-demo")).to_be_visible()
@@ -540,6 +545,28 @@ def test_footer_shows_where_models_are_kept_and_opens_the_folder(open_page, tmp_
         time.sleep(0.05)
     assert opened == [storage]
     assert page.problems == []
+
+
+def test_footer_shows_the_models_beside_the_app(open_page, tmp_path):
+    opened = []
+    (tmp_path / "models" / "large-v2").mkdir(parents=True)
+    (tmp_path / "models" / "large-v2" / "model.bin").write_bytes(b"x" * 2 * 1024 * 1024)
+    page, _ = open_page(token="secret", storage_dir=tmp_path / "GetSubtitles", open_folder=opened.append)
+    expect(page.locator("#storage-beside")).to_be_visible()
+    expect(page.locator("#storage-beside")).to_contain_text("Best 2.0 MB")
+    page.locator("#open-beside").click()
+    for _ in range(50):
+        if opened:
+            break
+        time.sleep(0.05)
+    assert opened == [tmp_path / "models"]
+    assert page.problems == []
+
+
+def test_footer_has_a_feedback_mail_link(open_page):
+    page, _ = open_page()
+    href = page.locator("#feedback-link").get_attribute("href")
+    assert href.startswith("mailto:nadirkaangoker@gmail.com?subject=GetSubtitles%20feedback")
 
 
 def test_footer_hides_storage_without_a_folder(open_page):

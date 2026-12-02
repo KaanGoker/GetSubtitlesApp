@@ -12,7 +12,7 @@ MODEL_SIZES = {
 }
 
 COMPUTE_TYPES = {
-    "cuda": {"fast": "int8_float16", "balanced": "float16", "best": "float32", "turbo": "float16"},
+    "cuda": {"fast": "int8_float16", "balanced": "float16", "best": "float16", "turbo": "float16"},
     "cpu": {"fast": "int8", "balanced": "int16", "best": "float32", "turbo": "int8"},
 }
 COMPUTE_FALLBACKS = {"cuda": ["float16", "float32"], "cpu": ["int16", "float32"]}
@@ -177,6 +177,11 @@ class Engine:
         self._cache = {}  # (choice, device) -> (model, compute_type)
         self._gpu_broken = False
         self._lock = threading.Lock()
+
+    @property
+    def models_dir(self) -> Path:
+        """The folder beside the app whose models are used before any download."""
+        return self._models_dir
 
     def clear(self) -> None:
         with self._lock:

@@ -87,6 +87,50 @@ def storage_folder() -> Path:
     return Path(os.getenv("HF_HOME", Path.home() / ".cache" / "huggingface"))
 
 
+FEEDBACK_MAIL = "nadirkaangoker@gmail.com"
+
+README = """GetSubtitles
+============
+
+This folder holds what the GetSubtitles app downloads. You can delete it at any time;
+the app downloads again what it needs.
+
+What is in it
+-------------
+hf{sep}                The Whisper models. Each one is downloaded the first time you use it:
+                   Fast 0.5 GB, Balanced 1.5 GB, Turbo 1.6 GB, Best 3.1 GB.
+cuda{sep}              GPU support for NVIDIA cards, when you downloaded it from the page.
+getsubtitles.log   What the app did on its last run. Add it to your mail when you report a problem.
+
+Free some space
+---------------
+Close the app, then delete one model folder in hf{sep}hub (for example
+models--Systran--faster-whisper-large-v2 is the Best model), or this whole folder.
+
+Models beside the app
+---------------------
+The app first looks for a "models" folder next to it:
+{models_dir}
+A model in there (subfolders small, medium, large-v3-turbo, large-v2) is used as it is
+and never downloaded. The bottom of the app's page lists both folders and their models.
+
+Feedback
+--------
+Something wrong or missing? Mail {mail} and I'll fix it right away.
+https://github.com/KaanGoker/GetSubtitlesApp
+"""
+
+
+def write_readme(storage: Path, models_dir: Path) -> None:
+    """A README.txt in the storage folder that says what each file is. Rewritten on every start."""
+    try:
+        storage.mkdir(parents=True, exist_ok=True)
+        text = README.format(sep=os.sep, models_dir=models_dir, mail=FEEDBACK_MAIL)
+        (storage / "README.txt").write_text(text, encoding="utf-8", newline="\r\n" if os.name == "nt" else "\n")
+    except OSError as e:
+        print(f"[GETSUBTITLES] No README in the storage folder: {e!r}")
+
+
 def offers_gpu_download() -> bool:
     """The page offers GPU support where PyPI has the CUDA libraries and the app has its own folder."""
     return os.name == "nt" or (_frozen() and sys.platform.startswith("linux"))
@@ -103,6 +147,10 @@ def main() -> None:
         if is_our_app(port):
             _open_browser(f"http://127.0.0.1:{port}")
             return
+
+    if os.name == "nt" or _frozen():        # the app's own folder; from source off Windows it is the HF cache
+        from app.engine import _default_models_dir
+        write_readme(storage, _default_models_dir())
 
     if getattr(sys, "frozen", False):      # the windowed exe has no console to print to
         storage.mkdir(parents=True, exist_ok=True)

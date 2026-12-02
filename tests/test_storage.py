@@ -40,3 +40,23 @@ def test_open_folder_needs_the_token_and_opens_the_storage_folder(make_client, s
     assert client.post("/storage/open").status_code == 403
     assert client.post("/storage/open", headers={"X-Token": "secret"}).json() == {"ok": True}
     assert opened == [storage]
+
+
+def fake_local_model(models_dir, size, nbytes):
+    (models_dir / size).mkdir(parents=True)
+    (models_dir / size / "model.bin").write_bytes(b"x" * nbytes)
+
+
+def test_storage_also_lists_the_models_beside_the_app(make_client, storage, tmp_path):
+    fake_local_model(tmp_path / "models", "large-v2", 2000)
+    (tmp_path / "models" / "medium").mkdir()                       # no model.bin: not listed
+    client = make_client(token="secret", storage_dir=storage, models_cache=storage / "hf" / "hub")
+    beside = client.get("/storage").json()["beside_app"]
+    assert beside == {"path": str(tmp_path / "models"), "models": [{"model": "best", "size_bytes": 2000}]}
+
+
+def test_open_folder_can_open_the_models_beside_the_app(make_client, storage, tmp_path):
+    opened = []
+    client = make_client(token="secret", storage_dir=storage, open_folder=opened.append)
+    client.post("/storage/open?folder=beside_app", headers={"X-Token": "secret"})
+    assert opened == [tmp_path / "models"]

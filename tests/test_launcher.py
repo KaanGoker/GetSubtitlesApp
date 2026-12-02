@@ -95,3 +95,12 @@ def test_run_from_source_on_linux_offers_no_gpu_download(monkeypatch):
     monkeypatch.delattr(launcher.sys, "frozen", raising=False)
     monkeypatch.setattr(launcher.sys, "platform", "linux")
     assert not launcher.offers_gpu_download()
+
+
+def test_readme_in_the_storage_folder_names_the_files_and_the_models_beside_the_app(tmp_path):
+    import launcher
+    launcher.write_readme(tmp_path / "GetSubtitles", tmp_path / "app" / "models")
+    text = (tmp_path / "GetSubtitles" / "README.txt").read_text(encoding="utf-8")
+    for part in ("getsubtitles.log", "cuda", "faster-whisper-large-v2", str(tmp_path / "app" / "models"),
+                 "nadirkaangoker@gmail.com"):
+        assert part in text

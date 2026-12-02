@@ -9,8 +9,9 @@ const MODELS = {   // name, what it is, the Whisper model behind it and its one-
   fast: ["Fast", "Shortest time, lower accuracy.", "Whisper small \u00b7 0.5 GB"],
   balanced: ["Balanced", "Longer time, better accuracy.", "Whisper medium \u00b7 1.5 GB"],
   turbo: ["Turbo", "Close to Best, much faster. Cannot translate.", "Whisper large-v3-turbo \u00b7 1.6 GB"],
-  best: ["Best", "Highest accuracy. Slowest. On a GPU it needs about 8 GB of graphics memory.", "Whisper large-v2 \u00b7 3.1 GB"],
+  best: ["Best", "Highest accuracy. Slowest. On a GPU it needs about 5 GB of graphics memory.", "Whisper large-v2 \u00b7 3.1 GB"],
 };
+const APP_DOWNLOAD = "https://github.com/KaanGoker/GetSubtitlesApp/releases/latest";
 const LINE_LIMIT = { default: { chars: 42, lines: 2 }, vertical: { chars: 38, lines: 1 } };
 const LOW_CONFIDENCE = 0.6;
 const LANGUAGES = {
@@ -944,20 +945,35 @@ async function showStorage() {
   try { storage = await call("GET", "/storage"); } catch (e) { $("storage").hidden = true; return; }
   $("storage").hidden = false;
   $("storage-path").textContent = storage.path;
-  const models = storage.models.map((m) => `${MODELS[m.model][0]} ${fmtSize(m.size_bytes)}`);
-  $("storage-models").textContent = models.length ? ` (${models.join(", ")}).` : ". No model is downloaded yet.";
+  const list = (models) => models.map((m) => `${MODELS[m.model][0]} ${fmtSize(m.size_bytes)}`).join(", ");
+  $("storage-models").textContent = storage.models.length ? ` (${list(storage.models)}).` : ". No model is downloaded yet.";
+  const beside = storage.beside_app;
+  $("storage-beside").hidden = !(beside && beside.models.length);
+  if (beside && beside.models.length) {
+    $("beside-path").textContent = beside.path;
+    $("beside-models").textContent = ` (${list(beside.models)})`;
+  }
 }
 
 $("open-storage").addEventListener("click", () => call("POST", "/storage/open").catch(() => {}));
+$("open-beside").addEventListener("click", () => call("POST", "/storage/open?folder=beside_app").catch(() => {}));
 
 function applyHealth(health) {
   state.health = health;
   const allowed = MODEL_ORDER.filter((m) => health.models.includes(m));
   if (!allowed.includes(settings.model)) settings.model = allowed[0];
-  $("models").replaceChildren(...allowed.map((m) => h("label", { class: "model" },
-    h("input", { type: "radio", name: "model", value: m, checked: m === settings.model }),
-    h("div", {}, h("b", {}, MODELS[m][0]),
-      h("small", {}, MODELS[m][1], h("span", { class: "model-id" }, MODELS[m][2]))))));
+  // The demo lists every model; the ones it does not run point to the app.
+  const shown = health.demo ? MODEL_ORDER : allowed;
+  $("models").replaceChildren(...shown.map((m) => {
+    const off = !allowed.includes(m);
+    return h("label", { class: off ? "model model-off" : "model" },
+      h("input", { type: "radio", name: "model", value: m, checked: m === settings.model, disabled: off }),
+      h("div", {}, h("b", {}, MODELS[m][0]),
+        h("small", {}, MODELS[m][1], h("span", { class: "model-id" }, MODELS[m][2]),
+          off ? h("span", { class: "model-get" }, "Not in the online demo. ",
+            h("a", { href: APP_DOWNLOAD, target: "_blank", rel: "noopener" }, "Download the free app"),
+            " to use it.") : "")));
+  }));
 
   showDevice(health);
   $("demo").hidden = !health.demo;
