@@ -945,14 +945,22 @@ async function showStorage() {
   try { storage = await call("GET", "/storage"); } catch (e) { $("storage").hidden = true; return; }
   $("storage").hidden = false;
   $("storage-path").textContent = storage.path;
-  const list = (models) => models.map((m) => `${MODELS[m.model][0]} ${fmtSize(m.size_bytes)}`).join(", ");
-  $("storage-models").textContent = storage.models.length ? ` (${list(storage.models)}).` : ". No model is downloaded yet.";
-  const beside = storage.beside_app;
-  $("storage-beside").hidden = !(beside && beside.models.length);
-  if (beside && beside.models.length) {
-    $("beside-path").textContent = beside.path;
-    $("beside-models").textContent = ` (${list(beside.models)})`;
+  const beside = (storage.beside_app && storage.beside_app.models) || [];
+  const size = {};                  // the copy the app uses: the one next to the app comes first
+  for (const m of storage.models) size[m.model] = m.size_bytes;
+  for (const m of beside) size[m.model] = m.size_bytes;
+  const have = MODEL_ORDER.filter((m) => m in size);
+  const spare = storage.models.filter((m) => beside.some((b) => b.model === m.model));
+  let text = have.length
+    ? `Models on this computer: ${have.map((m) => `${MODELS[m][0]} ${fmtSize(size[m])}`).join(", ")}.`
+    : "No model is downloaded yet.";
+  if (spare.length) {
+    text += ` The app uses the ${spare.map((m) => MODELS[m.model][0]).join(" and ")} next to it, so the downloaded ` +
+      `copy (${fmtSize(spare.reduce((n, m) => n + m.size_bytes, 0))}) is not needed.`;
   }
+  $("storage-models").textContent = text;
+  $("storage-beside").hidden = !beside.length;
+  if (beside.length) $("beside-path").textContent = storage.beside_app.path;
 }
 
 $("open-storage").addEventListener("click", () => call("POST", "/storage/open").catch(() => {}));

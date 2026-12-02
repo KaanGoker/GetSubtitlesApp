@@ -551,9 +551,11 @@ def test_footer_shows_the_models_beside_the_app(open_page, tmp_path):
     opened = []
     (tmp_path / "models" / "large-v2").mkdir(parents=True)
     (tmp_path / "models" / "large-v2" / "model.bin").write_bytes(b"x" * 2 * 1024 * 1024)
-    page, _ = open_page(token="secret", storage_dir=tmp_path / "GetSubtitles", open_folder=opened.append)
+    page, _ = open_page(token="secret", storage_dir=tmp_path / "GetSubtitles", models_cache=tmp_path / "empty",
+                        open_folder=opened.append)
     expect(page.locator("#storage-beside")).to_be_visible()
-    expect(page.locator("#storage-beside")).to_contain_text("Best 2.0 MB")
+    expect(page.locator("#storage-beside")).to_contain_text(str(tmp_path / "models"))
+    expect(page.locator("#storage")).to_contain_text("Models on this computer: Best 2.0 MB.")
     page.locator("#open-beside").click()
     for _ in range(50):
         if opened:
@@ -561,6 +563,19 @@ def test_footer_shows_the_models_beside_the_app(open_page, tmp_path):
         time.sleep(0.05)
     assert opened == [tmp_path / "models"]
     assert page.problems == []
+
+
+def test_footer_lists_a_model_once_and_says_the_downloaded_copy_is_not_needed(open_page, tmp_path):
+    (tmp_path / "models" / "small").mkdir(parents=True)
+    (tmp_path / "models" / "small" / "model.bin").write_bytes(b"x" * 2 * 1024 * 1024)
+    storage = tmp_path / "GetSubtitles"
+    snapshot = storage / "hf" / "hub" / "models--Systran--faster-whisper-small" / "snapshots" / "abc"
+    snapshot.mkdir(parents=True)
+    (snapshot / "model.bin").write_bytes(b"x" * 3 * 1024 * 1024)
+    page, _ = open_page(token="secret", storage_dir=storage, models_cache=storage / "hf" / "hub")
+    expect(page.locator("#storage-models")).to_have_text(
+        "Models on this computer: Fast 2.0 MB. The app uses the Fast next to it, "
+        "so the downloaded copy (3.0 MB) is not needed.")
 
 
 def test_footer_has_a_feedback_mail_link(open_page):

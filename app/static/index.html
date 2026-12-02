@@ -142,10 +142,13 @@
   <p><strong>Accuracy.</strong> The subtitles are made by an AI model (OpenAI Whisper). It can mishear words or write text that was never said. Read the result before you use it.</p>
   <p id="privacy-local"><strong>Privacy.</strong> The app runs on your own computer. Your files are not sent anywhere.</p>
   <p id="privacy-demo" hidden><strong>Privacy.</strong> This demo runs on a shared server. Your file is deleted from it about an hour after you last used it. Do not upload sensitive, confidential or personal data.</p>
-  <p id="storage" hidden><strong>Storage.</strong> Downloaded models are kept in <code id="storage-path"></code><span id="storage-models"></span>
-    <button id="open-storage" class="btn btn-quiet" type="button">Open the folder</button></p>
-  <p id="storage-beside" hidden>The models in <code id="beside-path"></code><span id="beside-models"></span> are used first, before any download.
-    <button id="open-beside" class="btn btn-quiet" type="button">Open the folder</button></p>
+  <div id="storage" hidden>
+    <p><strong>Storage.</strong> <span id="storage-models"></span></p>
+    <p id="storage-beside" class="storage-folder" hidden>Models next to the app: <code id="beside-path"></code>
+      <button id="open-beside" class="btn btn-quiet" type="button">Open the folder</button></p>
+    <p class="storage-folder">Downloads: <code id="storage-path"></code>
+      <button id="open-storage" class="btn btn-quiet" type="button">Open the folder</button></p>
+  </div>
   <p id="feedback"><strong>Feedback.</strong> Something wrong or missing? Leave feedback and I'll fix it right away.
     <a id="feedback-link" class="btn btn-quiet" href="mailto:nadirkaangoker@gmail.com?subject=GetSubtitles%20feedback&amp;body=What%20happened%3A%0A%0AWhat%20you%20expected%3A%0A%0AWindows%2C%20Mac%20or%20Linux%3A%0A">Leave feedback</a></p>
   <p class="foot-row">

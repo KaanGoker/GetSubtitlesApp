@@ -279,9 +279,10 @@ select:hover, input:hover, textarea:hover { border-color: var(--mist); }
 
 .foot { max-width: 1280px; margin: 0 auto; padding: 22px 28px 40px; border-top: 1px solid var(--line); color: var(--mist); font-size: 13px; }
 .foot p { margin: 0 0 8px; max-width: 78ch; }
+.storage-folder { margin-top: -4px !important; }
 .foot strong { color: var(--paper); font-weight: 600; }
 .foot code { font-family: "IBM Plex Mono", monospace; font-size: 12px; color: var(--paper); word-break: break-all; }
-#storage .btn, #storage-beside .btn, #feedback .btn { margin-left: 4px; padding-top: 2px; padding-bottom: 2px; }
+#storage .btn, #feedback .btn { margin-left: 4px; padding-top: 2px; padding-bottom: 2px; }
 .foot-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 14px; }
 .foot-row .btn { margin-left: -9px; }
 
