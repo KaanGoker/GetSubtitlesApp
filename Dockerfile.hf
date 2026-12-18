@@ -23,6 +23,7 @@ download_model('small', output_dir='/app/models/small', revision='$WHISPER_SMALL
  && chmod -R a+rX /app/models
 
 COPY ./app ./app
+COPY LICENSE THIRD_PARTY_NOTICES.md ./
 
 # Spaces runs the container as user 1000; everything it writes goes to /tmp.
 RUN useradd -m -u 1000 user

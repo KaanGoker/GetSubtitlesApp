@@ -81,7 +81,7 @@ def test_job_info_names_its_upload_and_options(client, media):
 
 def test_cues_come_as_plain_numbers_and_text(client, media):
     job_id, _ = run_job(client, media["one"])
-    cues = client.get(f"/jobs/{job_id}/cues").json()
+    cues = [{k: c[k] for k in ("start", "end", "text")} for c in client.get(f"/jobs/{job_id}/cues").json()]
     assert cues == [
         {"start": 0.0, "end": 1.0, "text": "Hello there."},
         {"start": 1.0, "end": 2.0, "text": "This is a test."},
@@ -197,7 +197,7 @@ def test_a_running_job_stops_and_the_next_one_runs(client, media, tmp_path):
     RecordingWhisper.gate.set()
     assert wait_done(client, second)["status"] == "done"
     assert client.get("/health").json()["active_jobs"] == 0
-    assert sorted(p.suffix for p in (tmp_path / "data").iterdir()) == [".src"]
+    assert sorted(p.suffix for p in (tmp_path / "data").iterdir()) == [".json", ".src"]   # no audio left behind
 
 
 # ---------- playing the uploaded file ----------
@@ -304,7 +304,7 @@ def wait_until(check, message):
 
 def test_idle_files_are_removed_without_anyone_asking(make_client, media, tmp_path):
     clock = Clock()
-    client = make_client(keep_seconds=60, cleanup_every_seconds=0.02, clock=clock)
+    client = make_client(keep_seconds=60, keep_jobs_seconds=60, cleanup_every_seconds=0.02, clock=clock)
     job_id, _ = run_job(client, media["one"])
     clock.now += 61                          # nobody touched the file or the result for a minute
     wait_until(lambda: list((tmp_path / "data").iterdir()) == [], "the idle upload was kept")
@@ -387,3 +387,38 @@ def test_docker_default_answers_only_to_this_computer(make_app, monkeypatch):
     assert TestClient(make_app(), base_url="http://localhost:8000").get("/health").status_code == 200
     monkeypatch.setenv("GETSUBTITLES_ALLOWED_HOSTS", "*")
     assert TestClient(make_app(), base_url="http://subtitles.lan").get("/health").status_code == 200
+
+
+# ---------- unsure words for the editor ----------
+
+def test_cues_give_the_editor_each_word_and_how_sure_the_model_was(client, media):
+    FakeWhisper.probabilities = {"there.": 0.31}
+    job_id, _ = run_job(client, media["one"])
+    first = client.get(f"/jobs/{job_id}/cues").json()[0]
+    assert first["text"] == "Hello there."
+    assert [(w["text"], w["probability"]) for w in first["words"]] == [(" Hello", 0.95), (" there.", 0.31)]
+    assert {"start", "end"} <= set(first["words"][0])
+
+
+def test_saved_cues_keep_the_words_the_page_sends_back(client, media):
+    job_id, _ = run_job(client, media["one"])
+    cues = client.get(f"/jobs/{job_id}/cues").json()
+    cues[1]["text"] = "Edited."
+    cues[1]["words"] = []
+    assert client.put(f"/jobs/{job_id}/cues", json=cues).status_code == 200
+    again = client.get(f"/jobs/{job_id}/cues").json()
+    assert again[0]["words"] == cues[0]["words"]
+    assert again[1]["words"] == []
+
+
+def test_saved_cues_without_words_are_accepted(client, media):
+    job_id, _ = run_job(client, media["one"])
+    r = client.put(f"/jobs/{job_id}/cues", json=[{"start": 0, "end": 1, "text": "Hi."}])
+    assert r.status_code == 200
+    assert client.get(f"/jobs/{job_id}/cues").json()[0]["words"] == []
+
+
+def test_a_word_with_a_probability_out_of_range_is_refused(client, media):
+    job_id, _ = run_job(client, media["one"])
+    bad = [{"start": 0, "end": 1, "text": "Hi.", "words": [{"text": " Hi.", "start": 0, "end": 1, "probability": 2}]}]
+    assert client.put(f"/jobs/{job_id}/cues", json=bad).status_code == 422

@@ -2,6 +2,8 @@ The fonts in this folder are licensed under the SIL Open Font License, Version 1
 
 Syne: Copyright 2019 The Syne Project Authors (https://gitlab.com/bonjour-monde/fonderie/syne-typeface)
 Instrument Sans: Copyright 2022 The Instrument Sans Project Authors (https://github.com/Instrument/instrument-sans)
+  InstrumentSans-SemiBold.ttf is the SemiBold (600) instance of the variable font, for burned-in subtitles.
+  InstrumentSans-Bold.ttf is the Bold (700) instance of the variable font, for burned-in Reels captions.
 IBM Plex Mono: Copyright 2017 IBM Corp. All rights reserved.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.

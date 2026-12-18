@@ -1,0 +1,152 @@
+{
+ "de": {
+  "utterances": 60,
+  "clear": 45,
+  "speaking_rate_cps_median": 17.0,
+  "speaking_rate_over_17_share": 0.5,
+  "rise_10db": {
+   "n": 45,
+   "median_ms": 0.0,
+   "p90_abs_ms": 10.0,
+   "over_100ms": 0
+  },
+  "rise_20db": {
+   "n": 45,
+   "median_ms": 0.0,
+   "p90_abs_ms": 0.0,
+   "over_100ms": 0
+  },
+  "energy_only": {
+   "n": 45,
+   "median_ms": 0.0,
+   "p90_abs_ms": 188.0,
+   "over_100ms": 5
+  },
+  "silero": {
+   "n": 45,
+   "median_ms": 16.0,
+   "p90_abs_ms": 293.2,
+   "over_100ms": 14
+  }
+ },
+ "en": {
+  "utterances": 60,
+  "clear": 49,
+  "speaking_rate_cps_median": 16.2,
+  "speaking_rate_over_17_share": 0.35,
+  "rise_10db": {
+   "n": 49,
+   "median_ms": 0.0,
+   "p90_abs_ms": 18.0,
+   "over_100ms": 1
+  },
+  "rise_20db": {
+   "n": 49,
+   "median_ms": 0.0,
+   "p90_abs_ms": 2.0,
+   "over_100ms": 0
+  },
+  "energy_only": {
+   "n": 49,
+   "median_ms": 0.0,
+   "p90_abs_ms": 0.0,
+   "over_100ms": 1
+  },
+  "silero": {
+   "n": 49,
+   "median_ms": 30.0,
+   "p90_abs_ms": 162.0,
+   "over_100ms": 8
+  }
+ },
+ "fr": {
+  "utterances": 60,
+  "clear": 57,
+  "speaking_rate_cps_median": 20.3,
+  "speaking_rate_over_17_share": 0.8667,
+  "rise_10db": {
+   "n": 57,
+   "median_ms": 0.0,
+   "p90_abs_ms": 0.0,
+   "over_100ms": 0
+  },
+  "rise_20db": {
+   "n": 57,
+   "median_ms": 0.0,
+   "p90_abs_ms": 10.0,
+   "over_100ms": 0
+  },
+  "energy_only": {
+   "n": 57,
+   "median_ms": 0.0,
+   "p90_abs_ms": 0.0,
+   "over_100ms": 1
+  },
+  "silero": {
+   "n": 57,
+   "median_ms": 20.0,
+   "p90_abs_ms": 104.0,
+   "over_100ms": 7
+  }
+ },
+ "nl": {
+  "utterances": 60,
+  "clear": 60,
+  "speaking_rate_cps_median": 19.5,
+  "speaking_rate_over_17_share": 0.85,
+  "rise_10db": {
+   "n": 60,
+   "median_ms": 0.0,
+   "p90_abs_ms": 31.0,
+   "over_100ms": 4
+  },
+  "rise_20db": {
+   "n": 60,
+   "median_ms": 0.0,
+   "p90_abs_ms": 20.0,
+   "over_100ms": 0
+  },
+  "energy_only": {
+   "n": 60,
+   "median_ms": 0.0,
+   "p90_abs_ms": 1542.0,
+   "over_100ms": 8
+  },
+  "silero": {
+   "n": 60,
+   "median_ms": 19.0,
+   "p90_abs_ms": 136.4,
+   "over_100ms": 10
+  }
+ },
+ "tr": {
+  "utterances": 60,
+  "clear": 58,
+  "speaking_rate_cps_median": 15.6,
+  "speaking_rate_over_17_share": 0.2167,
+  "rise_10db": {
+   "n": 58,
+   "median_ms": 0.0,
+   "p90_abs_ms": 30.0,
+   "over_100ms": 1
+  },
+  "rise_20db": {
+   "n": 58,
+   "median_ms": 0.0,
+   "p90_abs_ms": 10.0,
+   "over_100ms": 0
+  },
+  "energy_only": {
+   "n": 58,
+   "median_ms": 0.0,
+   "p90_abs_ms": 2270.0,
+   "over_100ms": 19
+  },
+  "silero": {
+   "n": 58,
+   "median_ms": 19.0,
+   "p90_abs_ms": 99.2,
+   "over_100ms": 6
+  }
+ }
+}

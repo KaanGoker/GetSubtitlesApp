@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.engine import Engine
 from app.main import create_app
+from tests.fake_translator import FakeTranslator
 from tests.fakes import FakeWhisper
 from tests.helpers import RecordingWhisper
 
@@ -55,8 +56,11 @@ def media(tmp_path_factory):
 @pytest.fixture(autouse=True)
 def reset_fake():
     FakeWhisper.reset()
+    FakeTranslator.reset()
     RecordingWhisper.gate = None
     yield
+    if FakeTranslator.gate is not None:
+        FakeTranslator.gate.set()
     if RecordingWhisper.gate is not None:
         RecordingWhisper.gate.set()
 
@@ -68,6 +72,7 @@ def make_app(tmp_path):
         engine = Engine(model_factory=RecordingWhisper, detect_device=lambda: device,
                         models_dir=tmp_path / "models", download=download)
         kwargs.setdefault("data_dir", tmp_path / "data")
+        kwargs.setdefault("translator", FakeTranslator())
         return create_app(engine=engine, **kwargs)
     return _make
 
@@ -111,3 +116,16 @@ def live_server(make_app):
     yield _start
     for server in servers:
         server.should_exit = True
+
+
+@pytest.fixture(scope="session")
+def browser():
+    """One headless browser for every page test module (two sync Playwright sessions cannot share a thread)."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    with sync_api.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(args=["--mute-audio"])  # no sound out of the machine during tests
+        except Exception as e:  # the browser is not installed: python -m playwright install chromium
+            pytest.skip(f"no browser for the page tests: {e}")
+        yield browser
+        browser.close()

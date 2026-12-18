@@ -15,5 +15,16 @@ jobs:
           cache: pip
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: pip install -r requirements-dev.txt
+      - name: Eval, fast mode on the checked-in sample
+        run: |
+          python -m eval.run_eval fast eval/samples/app/*.srt --ref-dir eval/samples/reference \
+            --json eval-report.json --md eval-report.md
+          cat eval-report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eval-report
+          path: |
+            eval-report.json
+            eval-report.md
       - run: python -m playwright install --with-deps chromium
       - run: pytest

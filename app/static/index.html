@@ -52,8 +52,14 @@
         <button id="zip" class="btn btn-quiet" type="button" hidden>All subtitles (.zip)</button>
         <button id="add-files" class="btn btn-quiet" type="button">Add files</button>
       </div>
+      <p id="resume" class="resume" hidden><span id="resume-text"></span>
+        <button id="resume-go" class="btn btn-main btn-small" type="button">Resume</button></p>
       <ul id="rows" class="rows"></ul>
       <p id="rows-empty" class="muted">No files yet. A large video uploads faster as audio only.</p>
+      <div id="recent" class="recent" hidden>
+        <h2>Earlier work</h2>
+        <ul id="recent-rows" class="rows"></ul>
+      </div>
     </div>
   </section>
 
@@ -68,6 +74,12 @@
         <span class="hint">Automatic detection listens to the first minutes of speech. If it picks the wrong language, choose it here.</span>
       </label>
 
+      <label class="field">
+        <span class="label">Names and terms <span class="optional">optional</span></span>
+        <input id="hotwords" type="text" maxlength="200" placeholder="Kaan Goker, Leuven, Klikers" spellcheck="false">
+        <span class="hint">Names, places or words the model should expect. Separate them with commas.</span>
+      </label>
+
       <fieldset class="field">
         <legend class="label">Subtitle language</legend>
         <div class="segmented" id="task">
@@ -76,14 +88,26 @@
         </div>
       </fieldset>
 
+      <div class="field" id="translate-field">
+        <span class="label">Also translate to <span class="optional">optional</span></span>
+        <div id="translate-chips" class="lang-chips"></div>
+        <select id="translate-add" aria-label="Add a language to translate to"></select>
+        <span id="translate-hint" class="hint">Translated on this computer when the subtitles are done. The first translation into a language downloads its model once.</span>
+        <span id="translate-demo" class="hint" hidden>Translation into other languages is in the free desktop app.
+          <a href="https://github.com/KaanGoker/GetSubtitlesApp/releases/latest" target="_blank" rel="noopener">Download the app</a></span>
+      </div>
+
       <fieldset class="field">
         <legend class="label">Subtitle style</legend>
         <div class="segmented" id="style">
           <label><input type="radio" name="style" value="default" checked>
-            <span><i class="shape shape-wide" aria-hidden="true"></i>Standard, two lines</span></label>
+            <span><i class="shape shape-wide" aria-hidden="true"></i>Standard</span></label>
           <label><input type="radio" name="style" value="vertical">
-            <span><i class="shape shape-tall" aria-hidden="true"></i>Vertical, short lines</span></label>
+            <span><i class="shape shape-tall" aria-hidden="true"></i>Vertical</span></label>
+          <label><input type="radio" name="style" value="reels">
+            <span><i class="shape shape-tall shape-reels" aria-hidden="true"></i>Reels</span></label>
         </div>
+        <span class="hint">Standard: two lines, for 16:9 video. Vertical: one short line, for 9:16. Reels: one to three big words, the spoken word lit.</span>
       </fieldset>
 
       <fieldset class="field">
@@ -105,6 +129,16 @@
         <h2 id="editor-title"></h2>
         <span id="save-state" class="muted" aria-live="polite"></span>
       </div>
+      <div class="langs-bar">
+        <div id="langs" class="langs" role="tablist" aria-label="Subtitle language"></div>
+        <span id="translate-more" class="translate-more" hidden>
+          <select id="translate-to" aria-label="Translate into"></select>
+          <button id="translate-go" class="btn btn-quiet btn-small" type="button">Translate</button>
+        </span>
+      </div>
+      <p id="lang-note" class="hint" aria-live="polite" hidden></p>
+      <p id="fast-note" class="fast-note" hidden><span id="fast-text"></span>
+        <button id="fast-next" class="btn btn-quiet btn-small" type="button">Show</button></p>
 
       <details class="tools">
         <summary>Tools</summary>
@@ -125,6 +159,8 @@
         </div>
       </details>
 
+      <p id="unsure-hint" class="hint unsure-hint" hidden>Words the model was unsure of are underlined. Alt+N jumps to the next one.</p>
+
       <ol id="cues" class="cues"></ol>
 
       <div class="editor-foot">
@@ -132,6 +168,21 @@
         <button class="btn btn-main btn-small" type="button" data-format="srt">.srt</button>
         <button class="btn btn-small" type="button" data-format="vtt">.vtt</button>
         <button class="btn btn-small" type="button" data-format="txt">.txt</button>
+        <button class="btn btn-small" type="button" data-format="ass">.ass</button>
+      </div>
+      <div id="video-out" class="video-out" hidden>
+        <div class="video-buttons">
+          <span class="muted">Video</span>
+          <button id="video-track" class="btn" type="button" title="A copy of the video with the subtitles as a track to switch on. Fast, the picture is not changed.">Video with subtitle track</button>
+          <button id="video-burn" class="btn" type="button" title="The subtitles drawn into the picture, for any player and for social media. Takes about as long as the video plays, or less.">Video with burned-in subtitles</button>
+        </div>
+        <p id="video-burn-note" class="hint" hidden>Burned-in subtitles are made in the free desktop app.
+          <a href="https://github.com/KaanGoker/GetSubtitlesApp/releases/latest" target="_blank" rel="noopener">Download the app</a></p>
+        <div id="video-status" class="video-status" hidden>
+          <span id="video-text" aria-live="polite"></span>
+          <button id="video-cancel" class="btn btn-quiet" type="button" hidden>Cancel</button>
+          <div class="video-bar"><i id="video-bar"></i></div>
+        </div>
       </div>
     </section>
 
@@ -143,7 +194,7 @@
   <p id="privacy-local"><strong>Privacy.</strong> The app runs on your own computer. Your files are not sent anywhere.</p>
   <p id="privacy-demo" hidden><strong>Privacy.</strong> This demo runs on a shared server. Your file is deleted from it about an hour after you last used it. Do not upload sensitive, confidential or personal data.</p>
   <div id="storage" hidden>
-    <p><strong>Storage.</strong> <span id="storage-models"></span></p>
+    <p><strong>Storage.</strong> <span id="storage-models"></span> <span id="storage-work"></span></p>
     <p id="storage-beside" class="storage-folder" hidden>Models next to the app: <code id="beside-path"></code>
       <button id="open-beside" class="btn btn-quiet" type="button">Open the folder</button></p>
     <p class="storage-folder">Downloads: <code id="storage-path"></code>
@@ -152,7 +203,7 @@
   <p id="feedback"><strong>Feedback.</strong> Something wrong or missing? Leave feedback and I'll fix it right away.
     <a id="feedback-link" class="btn btn-quiet" href="mailto:nadirkaangoker@gmail.com?subject=GetSubtitles%20feedback&amp;body=What%20happened%3A%0A%0AWhat%20you%20expected%3A%0A%0AWindows%2C%20Mac%20or%20Linux%3A%0A">Leave feedback</a></p>
   <p class="foot-row">
-    <button id="clear-all" class="btn btn-quiet" type="button">Free memory and delete uploaded files</button>
+    <button id="clear-all" class="btn btn-quiet" type="button">Free memory and delete all work</button>
     <span class="muted">Powered by OpenAI's Whisper.</span>
   </p>
 </footer>

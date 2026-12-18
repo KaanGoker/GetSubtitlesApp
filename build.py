@@ -26,6 +26,8 @@ args = [
     "--clean",
     "--noconfirm",
     "--add-data", f"{ROOT / 'app' / 'static'}{SEP}app/static",   # the page
+    "--add-data", f"{ROOT / 'LICENSE'}{SEP}.",                      # the license texts
+    "--add-data", f"{ROOT / 'THIRD_PARTY_NOTICES.md'}{SEP}.",
     "--collect-data", "faster_whisper",                          # the silence filter model
     "--collect-submodules", "uvicorn",
     "--hidden-import", "ctranslate2",

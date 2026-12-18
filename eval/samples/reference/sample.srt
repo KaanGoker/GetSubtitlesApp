@@ -1,0 +1,25 @@
+1
+00:00:00,820 --> 00:00:03,100
+Thanks for coming in today.
+
+2
+00:00:03,640 --> 00:00:06,900
+We will look at three things:
+the plan, the budget and the dates.
+
+3
+00:00:07,480 --> 00:00:09,200
+First, the plan.
+
+4
+00:00:09,950 --> 00:00:13,600
+It has not changed since last month,
+so this part is short.
+
+5
+00:00:14,300 --> 00:00:16,050
+Then the budget.
+
+6
+00:00:16,700 --> 00:00:20,400
+We spent a little less than we thought.

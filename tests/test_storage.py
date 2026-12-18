@@ -60,3 +60,17 @@ def test_open_folder_can_open_the_models_beside_the_app(make_client, storage, tm
     client = make_client(token="secret", storage_dir=storage, open_folder=opened.append)
     client.post("/storage/open?folder=beside_app", headers={"X-Token": "secret"})
     assert opened == [tmp_path / "models"]
+
+
+def test_a_model_whose_files_point_outside_its_folder_counts_their_real_size(tmp_path):
+    # Some tools move the cache's blobs to a shared folder and leave links: the size is still the model's.
+    from app.main import models_on_disk
+    hub = tmp_path / "hub"
+    shared = hub / "blobs" / "42"
+    shared.mkdir(parents=True)
+    (shared / "weights").write_bytes(b"x" * 5000)
+    snap = hub / "models--Systran--faster-whisper-small" / "snapshots" / "abc"
+    snap.mkdir(parents=True)
+    (snap / "model.bin").symlink_to(shared / "weights")
+    (snap / "config.json").write_bytes(b"{}")
+    assert models_on_disk(hub) == [{"model": "fast", "size_bytes": 5002}]

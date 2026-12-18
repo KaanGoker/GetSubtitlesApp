@@ -94,3 +94,25 @@ def test_a_long_intro_without_speech_does_not_break_language_or_timing(client, s
     assert "what your country can do for you" in plain(srt)  # the tiny model drops words at the cut
     first_start = TIMING.search(srt).group(1)
     assert first_start >= "00:00:39,000"
+
+
+def test_words_carry_probabilities_and_names_and_terms_are_taken(client, speech):
+    info, srt = transcribe(client, speech, hotwords="Kennedy, Americans")
+    assert "ask not what your country can do for you" in plain(srt)
+    words = [w for c in client.get(f"/jobs/{info['job_id']}/cues").json() for w in c["words"]]
+    assert words and all(0 <= w["probability"] <= 1 for w in words)
+    assert any(w["probability"] > 0.5 for w in words)
+
+
+def test_batched_decoding_gives_the_same_speech_with_word_times(tmp_path_factory, speech):
+    """The GPU path (batches) run on the CPU: the engine is told it has a GPU, the model is on the CPU."""
+    from faster_whisper import WhisperModel
+    engine = Engine(model_factory=lambda model_id, device, compute: WhisperModel(
+        "tiny", device="cpu", compute_type="int8"), detect_device=lambda: "cuda",
+        download=lambda size, on_progress: size, gpu_batched=True)
+    batched = TestClient(create_app(engine=engine, data_dir=tmp_path_factory.mktemp("batched")),
+                         base_url="http://127.0.0.1")
+    info, srt = transcribe(batched, speech)
+    assert info["device"] == "cuda" and info["language"] == "en"
+    assert "ask not what your country can do for you" in plain(srt)
+    assert_valid_srt(srt)

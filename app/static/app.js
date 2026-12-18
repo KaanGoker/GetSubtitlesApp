@@ -12,8 +12,15 @@ const MODELS = {   // name, what it is, the Whisper model behind it and its one-
   best: ["Best", "Highest accuracy. Slowest. On a GPU it needs about 5 GB of graphics memory.", "Whisper large-v2 \u00b7 3.1 GB"],
 };
 const APP_DOWNLOAD = "https://github.com/KaanGoker/GetSubtitlesApp/releases/latest";
-const LINE_LIMIT = { default: { chars: 42, lines: 2 }, vertical: { chars: 38, lines: 1 } };
+const LINE_LIMIT = { default: { chars: 42, lines: 2 }, vertical: { chars: 38, lines: 1 }, reels: { chars: 16, lines: 1 } };
+// Reels captions over the video: the numbers of app/ass.py, so the preview looks like the burned video.
+const REELS = { fontHeight: 0.10, em: 1000 / 1336, charWidth: 0.58, chars: 16, side: 0.10,
+                bottomTall: 0.30, bottomWide: 0.15, outline: 0.12, shadow: 0.04, litMaxWords: 8, litMaxChars: 64 };
+const MAX_CPS = 17;    // reading speed in characters a second, for both styles (app/subtitles.py)
 const LOW_CONFIDENCE = 0.6;
+// A word the model gave less than even odds is marked: below 0.5 it found other words more likely
+// than this one, while most words of clear speech score above 0.8, so few correct words are marked.
+const UNSURE_BELOW = 0.5;
 const LANGUAGES = {
   af: "Afrikaans", am: "Amharic", ar: "Arabic", as: "Assamese", az: "Azerbaijani", ba: "Bashkir",
   be: "Belarusian", bg: "Bulgarian", bn: "Bengali", bo: "Tibetan", br: "Breton", bs: "Bosnian",
@@ -108,15 +115,19 @@ const state = {
   open: null,        // the row shown in the editor
   cues: [],
   focused: null,     // the cue whose text field has the cursor
+  lastFast: null,    // the too fast line "Show" went to last
   dragDepth: 0,
   closed: false,
   saveTimer: null,
   saving: null,
+  known: [],         // the lists of lines the app may hold now: the last one it confirmed, then those sent since
   objectUrl: null,
   unplayable: false,
+  lang: "",          // the language shown in the editor: "" for the original, else a translation
 };
-const settings = Object.assign({ language: "auto", task: "transcribe", style: "default", model: "fast" },
-                               load("gs.settings", {}));
+const settings = Object.assign({ language: "auto", task: "transcribe", style: "default", model: "fast", hotwords: "",
+                                 translateTo: [] }, load("gs.settings", {}));
+const TRANSLATING = ["queued", "downloading_model", "translating"];
 let nextKey = 1;
 
 function saveRows() {
@@ -127,6 +138,9 @@ function saveRows() {
 
 const isActive = (row) => Boolean(row.job && ACTIVE.includes(row.job.status));
 const isDone = (row) => Boolean(row.job && row.job.status === "done");
+const translationsOf = (row) => (row.job && row.job.translations) || [];
+const isTranslating = (row) => translationsOf(row).some((t) => TRANSLATING.includes(t.status));
+const canTranslate = () => Boolean(state.health && state.health.translation && state.health.translation.available);
 
 function rowState(row) {
   if (row.error) return "error";
@@ -141,13 +155,18 @@ function setOffline(offline) {
   if (banner) banner.hidden = !offline;
 }
 
-async function call(method, url, body) {
+function call(method, url, body) {
+  return send(method, url, body === undefined ? undefined : JSON.stringify(body));
+}
+
+/** A request with a body that is JSON already. */
+async function send(method, url, body, options = {}) {
   const headers = {};
   if (TOKEN) headers["X-Token"] = TOKEN;
   if (body !== undefined) headers["Content-Type"] = "application/json";
   let response;
   try {
-    response = await fetch(url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    response = await fetch(url, { method, headers, body, ...options });
   } catch (e) {
     if (!state.closed) setOffline(true);
     throw new Error("The app is not answering.");
@@ -240,7 +259,7 @@ function buildRow(row) {
                                onchange: () => { row.track = Number(select.value); saveRows(); } });
   const track = h("div", { class: "row-track", hidden: true }, "Audio track", select);
   const edit = h("button", { class: "btn", type: "button", onclick: () => openRow(row) }, "Edit");
-  const formats = ["srt", "vtt", "txt"].map((format) => h("button", {
+  const formats = ["srt", "vtt", "txt", "ass"].map((format) => h("button", {
     class: "btn btn-small" + (format === "srt" ? " btn-main" : ""), type: "button",
     title: `Download .${format}`,
     onclick: () => download(`/jobs/${row.jobId}/subtitles?format=${format}`),
@@ -280,12 +299,19 @@ function metaText(row) {
       const parts = [language, MODELS[job.model_choice] ? MODELS[job.model_choice][0] : job.model_choice,
                      job.device === "cuda" ? "GPU" : "CPU", `done in ${fmtClock(job.elapsed_sec)}`];
       if (job.edited) parts.push("edited");
+      const running = translationsOf(row).find((t) => TRANSLATING.includes(t.status));
+      const ready = translationsOf(row).filter((t) => t.status === "done").map((t) => langName(t.language));
+      if (running) parts.push(`translating to ${langName(running.language)}${translationPct(running)}`);
+      else if (ready.length) parts.push(`also in ${ready.join(", ")}`);
       let text = parts.join(" · ");
       if (job.language_auto && job.language_probability < LOW_CONFIDENCE) {
         text += ". Not sure about the language: if it is wrong, choose it in the settings and create again.";
       }
       return text;
     }
+    case "interrupted":
+      return job.source_kept ? "stopped when the app closed"
+        : "stopped when the app closed. The file is no longer kept: add it again.";
     default: return job && job.error ? job.error : "";
   }
 }
@@ -313,14 +339,17 @@ function updateRow(row) {
   if (showTracks) dom.select.value = String(row.track);
 }
 
+/** A finished or stopped file leaves the list but stays under Earlier work; anything else is deleted. */
 async function removeRow(row) {
   if (state.open === row) await closeEditor();
   if (row.xhr) row.xhr.abort();
-  if (row.jobId) call("DELETE", `/jobs/${row.jobId}`).catch(() => {});
+  const kept = keepsWork() && row.job && ["done", "interrupted"].includes(row.job.status);
+  if (row.jobId && !kept) call("DELETE", `/jobs/${row.jobId}`).catch(() => {});
   state.rows = state.rows.filter((r) => r !== row);
   row.dom.node.remove();
   saveRows();
   refresh();
+  showKept();
 }
 
 async function startJob(row, retried = false) {
@@ -334,6 +363,7 @@ async function startJob(row, retried = false) {
     const { job_id } = await call("POST", "/jobs", {
       upload_id: row.uploadId, language: settings.language, task: settings.task,
       model_choice: settings.model, style: settings.style, audio_track: row.track,
+      hotwords: settings.hotwords, translate_to: canTranslate() ? settings.translateTo : [],
     });
     row.jobId = job_id;
     row.job = { status: "queued", queue_position: null, progress: 0 };
@@ -372,9 +402,10 @@ async function poll() {
       try { showDevice(await call("GET", "/health")); } catch (e) { return; }
     }
     for (const row of state.rows) {
-      if (!row.jobId || !isActive(row)) continue;
+      if (!row.jobId || !(isActive(row) || isTranslating(row))) continue;
       try {
         row.job = await call("GET", `/jobs/${row.jobId}`);
+        if (state.open === row) showLangs();
         if (isDone(row)) showStorage();          // a model may have been downloaded for this job
       } catch (e) {
         if (e.status !== 404) continue;
@@ -409,10 +440,89 @@ async function validateRows(saved) {
   refresh();
 }
 
+// ---------- earlier work: the app keeps finished jobs between runs, the demo does not ----------
+
+let kept = [];
+const keepsWork = () => Boolean(state.health && !state.health.demo);
+
+async function showKept() {
+  if (!keepsWork()) return;
+  try { kept = await call("GET", "/jobs"); } catch (e) { return; }
+  const stopped = kept.filter((j) => j.status === "interrupted" && j.source_kept);
+  $("resume").hidden = !stopped.length;
+  $("resume-text").textContent =
+    `${stopped.length} ${stopped.length === 1 ? "file" : "files"} stopped when the app closed.`;
+  const listed = new Set(state.rows.map((r) => r.jobId));
+  const earlier = kept.filter((j) => !listed.has(j.job_id));
+  $("recent").hidden = !earlier.length;
+  $("recent-rows").replaceChildren(...earlier.map(keptItem));
+  refresh();
+}
+
+function keptMeta(job) {
+  const when = new Date(job.created_at * 1000).toLocaleString([], { day: "numeric", month: "short",
+                                                                    hour: "2-digit", minute: "2-digit" });
+  const what = { done: job.edited ? "subtitles, edited" : "subtitles", interrupted: "stopped when the app closed",
+                 error: "failed" }[job.status] || "running";
+  return [when, what, job.source_kept ? "" : "file no longer kept"].filter(Boolean).join(" · ");
+}
+
+function keptItem(job) {
+  return h("li", { class: "row" },
+    h("div", { class: "row-name", title: job.filename }, job.filename),
+    h("div", { class: "row-meta" }, keptMeta(job)),
+    h("div", { class: "row-actions" },
+      h("button", { class: "btn", type: "button", onclick: () => reopen(job) }, "Open"),
+      h("button", { class: "btn btn-quiet btn-x", type: "button", "aria-label": `Delete ${job.filename}`,
+                    title: "Delete", onclick: () => forget(job) }, "×")));
+}
+
+/** A kept job back in the list of files. */
+function rowOf(job) {
+  const row = { key: nextKey++, file: null, name: job.filename, size: job.size_bytes, uploadId: job.upload_id,
+                tracks: job.audio_tracks, track: job.audio_track, uploadPct: 100, error: null,
+                jobId: job.job_id, job };
+  state.rows.push(row);
+  buildRow(row);
+  return row;
+}
+
+function reopen(job) {
+  const row = rowOf(job);
+  saveRows();
+  showKept();
+  if (isDone(row)) openRow(row);
+}
+
+async function forget(job) {
+  if (!confirm(`Delete ${job.filename} and its subtitles from the app?`)) return;
+  await call("DELETE", `/jobs/${job.job_id}`).catch(() => {});
+  showKept();
+  showStorage();
+}
+
+/** Run again the files that were running or waiting when the app closed, in their first order. */
+async function resumeAll() {
+  $("resume").hidden = true;
+  let resumed = [];
+  try { ({ resumed } = await call("POST", "/jobs/resume")); } catch (e) { showKept(); return; }
+  for (const id of resumed) {
+    const job = kept.find((j) => j.job_id === id);
+    const row = state.rows.find((r) => r.jobId === id) || (job && rowOf(job));
+    if (!row) continue;
+    row.job = { ...row.job, status: "queued", queue_position: null, progress: 0 };
+    updateRow(row);
+  }
+  saveRows();
+  await showKept();
+  poll();
+}
+
 // ---------- the screen and its caption ----------
 
 function setCaption(text, animate) {
   const caption = $("caption");
+  reelsShown = null;
   if (caption.textContent === text) return;
   caption.textContent = text;
   if (animate) {
@@ -442,6 +552,7 @@ function setupCaption() {
   if (queued) return "Starting…";
   const sending = rows.find((r) => rowState(r) === "uploading");
   if (sending) return `Taking in ${sending.name}…`;
+  if (!$("resume").hidden) return "Stopped when the app closed.\nResume to go on where it stopped.";
   if (rows.some((r) => rowState(r) === "ready")) return "Ready.\nChoose the settings, then create.";
   const done = rows.filter(isDone);
   if (done.length) return done.length === 1 ? "Done.\nOpen the file to check the subtitles." : `Done. ${done.length} files have subtitles.`;
@@ -485,7 +596,8 @@ async function openRow(row) {
   }
   const previous = state.open;
   state.open = row;
-  state.cues = cues;
+  state.lang = "";
+  setCues(cues);
   state.focused = null;
   if (previous) updateRow(previous);
   updateRow(row);
@@ -507,8 +619,11 @@ async function openRow(row) {
   $("screen").style.maxWidth = "";
   player.hidden = false;
   player.src = state.objectUrl || `/uploads/${row.uploadId}/media`;
+  $("screen").classList.toggle("is-reels", isReels());
   renderCues();
   tick();
+  setupVideo(row);
+  showLangs();
 }
 
 async function closeEditor() {
@@ -526,7 +641,7 @@ async function closeEditor() {
   $("screen").style.aspectRatio = "";
   $("screen").style.maxWidth = "";
   $("transport").hidden = true;
-  $("screen").classList.remove("is-editing");
+  $("screen").classList.remove("is-editing", "is-reels");
   $("caption").setAttribute("aria-live", "polite");
   $("drop").hidden = false;
   $("editor").hidden = true;
@@ -535,24 +650,83 @@ async function closeEditor() {
   refresh();
 }
 
+/** The lines as the app keeps them: in time order, each as the text that is sent. */
+function cueLines() {
+  return [...state.cues].sort((a, b) => a.start - b.start).map((c) => JSON.stringify(cueOut(c)));
+}
+
+function setCues(cues) {
+  state.cues = cues;
+  state.known = [cueLines()];
+}
+
 function markDirty() {
   $("save-state").textContent = "Saving…";
   clearTimeout(state.saveTimer);
   state.saveTimer = setTimeout(() => { state.saveTimer = null; save(); }, 500);
 }
 
+/** After a change to every line, too large for a closing page to send: no wait for more typing. */
+function saveNow() {
+  markDirty();
+  clearTimeout(state.saveTimer);
+  state.saveTimer = null;
+  save();
+}
+
 function save() {
   const row = state.open;
   if (!row) return Promise.resolve();
-  const body = state.cues.map((c) => ({ start: c.start, end: c.end, text: c.text }));
-  state.saving = call("PUT", `/jobs/${row.jobId}/cues`, body).then(() => {
-    row.job.edited = true;
+  const lines = cueLines();
+  return sent(row, lines, send("PUT", `/jobs/${row.jobId}/cues${langQuery()}`, `[${lines.join(",")}]`));
+}
+
+/** Follow a save on its way: the list it carries counts as known by the app until it fails. */
+function sent(row, lines, request) {
+  const lang = state.lang;
+  state.known.push(lines);
+  state.saving = request.then(() => {
+    if (state.known.includes(lines)) state.known = state.known.slice(state.known.indexOf(lines));
+    const tr = translationsOf(row).find((t) => t.language === lang);
+    if (tr) tr.edited = true; else row.job.edited = true;
     updateRow(row);
     if (!state.saveTimer) $("save-state").textContent = "Saved";
   }).catch((e) => {
+    state.known = state.known.filter((known) => known !== lines);
     $("save-state").textContent = `Not saved: ${e.message}`;
   });
   return state.saving;
+}
+
+const KEEPALIVE_BYTES = 60000;      // a request that outlives its page may hold 64 KB
+
+/** Send the last edit while the page goes away: only the lines that changed, as the words of a whole
+ *  file are too large. The lines around them are the same in every list the app may hold, so this
+ *  fits whether or not a save still on its way arrives. */
+function sendLastEdit() {
+  const row = state.open;
+  if (!row || !state.known.length) return;
+  const lines = cueLines();
+  let at = lines.length, tail = lines.length, length = lines.length;
+  for (const known of state.known) {
+    length = Math.min(length, known.length);
+    let i = 0;
+    while (i < at && i < known.length && known[i] === lines[i]) i++;
+    at = i;
+    i = 0;
+    while (i < tail && i < known.length && known[known.length - 1 - i] === lines[lines.length - 1 - i]) i++;
+    tail = i;
+  }
+  if (state.known.every((known) => known.length === lines.length) && at === lines.length) return;
+  tail = Math.min(tail, length - at);
+  clearTimeout(state.saveTimer);
+  state.saveTimer = null;
+  const body = `{"at":${at},"tail":${tail},"cues":[${lines.slice(at, lines.length - tail).join(",")}]}`;
+  const keepalive = new Blob([body]).size <= KEEPALIVE_BYTES;
+  sent(row, lines, send("PATCH", `/jobs/${row.jobId}/cues${langQuery()}`, body, { keepalive })).then(() => {
+    // Refused, and the page is still here: send the whole list.
+    if (state.open === row && !state.saveTimer && !state.known.includes(lines)) save();
+  });
 }
 
 async function flushSave() {
@@ -573,6 +747,205 @@ async function download(url) {
   link.remove();
 }
 
+// ---------- languages: the original and its translations ----------
+
+function langQuery(lang = state.lang) { return lang ? `?lang=${encodeURIComponent(lang)}` : ""; }
+
+function translationPct(t) {
+  if (t.status === "downloading_model") return ` (downloading the model ${Math.round((t.download_progress || 0) * 100)}%)`;
+  if (t.status === "translating") return ` ${Math.floor((t.progress || 0) * 100)}%`;
+  return t.status === "queued" ? " (waiting)" : "";
+}
+
+function langTab(label, lang, enabled, extra = {}) {
+  return h("button", { class: "btn btn-small lang-tab" + (extra.error ? " is-error" : ""), type: "button", role: "tab",
+                       "aria-selected": String(state.lang === lang), disabled: !enabled, title: extra.title || false,
+                       "data-lang": lang, onclick: () => switchLang(lang) }, label);
+}
+
+/** The tabs above the lines: the original, each translation with its state, and Translate. */
+function showLangs() {
+  const row = state.open;
+  if (!row || !row.job) return;
+  const source = row.job.source_language || row.job.language;
+  const translations = translationsOf(row);
+  $("langs").replaceChildren(langTab(`Original · ${langName(source)}`, "", true),
+    ...translations.map((t) => langTab(langName(t.language) + (t.status === "done" ? "" :
+      t.status === "error" || t.status === "interrupted" ? " (failed)" : translationPct(t)),
+    t.language, t.status === "done", { error: t.status === "error", title: t.error })));
+  const offer = canTranslate() && (state.health.translation.sources || []).includes(source);
+  $("translate-more").hidden = !offer;
+  if (offer) {
+    const taken = new Set(translations.filter((t) => t.status === "done" || TRANSLATING.includes(t.status))
+      .map((t) => t.language));
+    const choices = state.health.translation.targets.filter((c) => c !== source && !taken.has(c))
+      .sort((a, b) => langName(a).localeCompare(langName(b)));
+    const was = $("translate-to").value;
+    $("translate-to").replaceChildren(h("option", { value: "" }, "Translate into…"),
+      ...choices.map((c) => h("option", { value: c }, langName(c))));
+    if (choices.includes(was)) $("translate-to").value = was;
+  }
+  const failed = translations.find((t) => t.status === "error" && t.error);
+  $("lang-note").hidden = !failed;
+  $("lang-note").textContent = failed ? `${langName(failed.language)}: ${failed.error}` : "";
+  $("video-burn").textContent = state.lang ? `Video with burned-in subtitles (${langName(state.lang)})`
+    : "Video with burned-in subtitles";
+}
+
+async function switchLang(lang) {
+  const row = state.open;
+  if (!row || lang === state.lang) return;
+  await flushSave();
+  let cues;
+  try { cues = await call("GET", `/jobs/${row.jobId}/cues${langQuery(lang)}`); } catch (e) {
+    $("save-state").textContent = e.message;
+    return;
+  }
+  if (state.open !== row) return;
+  state.lang = lang;
+  setCues(cues);
+  state.focused = null;
+  $("save-state").textContent = "";
+  $("tool-note").textContent = "";
+  renderCues();
+  tick();
+  showLangs();
+}
+
+async function translateOpen() {
+  const row = state.open, lang = $("translate-to").value;
+  if (!row || !lang) return;
+  try {
+    const { translations } = await call("POST", `/jobs/${row.jobId}/translations`, { languages: [lang] });
+    row.job.translations = translations;
+  } catch (e) {
+    $("lang-note").hidden = false;
+    $("lang-note").textContent = e.message;
+    return;
+  }
+  showLangs();
+  updateRow(row);
+  poll();
+}
+
+/** The languages chosen in the settings, to translate into once the subtitles are done. */
+function showTranslateSettings() {
+  const tr = state.health && state.health.translation;
+  const on = canTranslate();
+  $("translate-demo").hidden = on;
+  $("translate-hint").hidden = !on;
+  $("translate-add").disabled = !on;
+  if (!tr) return;
+  settings.translateTo = settings.translateTo.filter((c) => tr.targets.includes(c));
+  $("translate-chips").replaceChildren(...(on ? settings.translateTo : []).map((c) => h("span", { class: "lang-chip" },
+    langName(c), h("button", { type: "button", "aria-label": `Do not translate to ${langName(c)}`, title: "Remove",
+      onclick: () => { settings.translateTo = settings.translateTo.filter((x) => x !== c); store("gs.settings", settings);
+        showTranslateSettings(); } }, "×"))));
+  const choices = tr.targets.filter((c) => !settings.translateTo.includes(c))
+    .sort((a, b) => langName(a).localeCompare(langName(b)));
+  $("translate-add").replaceChildren(h("option", { value: "" }, on ? "Add a language…" : "Desktop app only"),
+    ...choices.map((c) => h("option", { value: c }, langName(c))));
+}
+
+$("translate-add").addEventListener("change", (e) => {
+  e.stopPropagation();
+  const c = $("translate-add").value;
+  if (c && !settings.translateTo.includes(c)) settings.translateTo.push(c);
+  store("gs.settings", settings);
+  showTranslateSettings();
+});
+$("translate-go").addEventListener("click", translateOpen);
+
+// ---------- videos made from the subtitles ----------
+
+let videoFollow = 0;      // goes up when the editor changes, so an older follow loop stops
+
+function videoUrl(row, kind) { return `/jobs/${row.jobId}/videos/${kind}`; }
+
+function showVideo(render) {
+  const status = $("video-status");
+  const running = Boolean(render && ["queued", "running"].includes(render.status));
+  const demo = Boolean(state.health && state.health.demo);
+  status.hidden = !render || render.status === "none";
+  status.className = "video-status" + (render && render.status === "error" ? " is-error" : "") +
+    (running && (render.status === "queued" || render.kind === "track" || !render.progress) ? " is-waiting" : "");
+  const text = $("video-text");
+  text.replaceChildren();
+  if (render) {
+    switch (render.status) {
+      case "queued": text.append("Waiting for another video to finish…"); break;
+      case "running":
+        text.append(render.kind === "track" ? "Making the video with a subtitle track…"
+          : `Burning in the subtitles: ${Math.floor((render.progress || 0) * 100)}%`);
+        break;
+      case "done":
+        text.append(`Done: ${render.filename} `,
+          h("a", { href: `${videoUrl(state.open, render.kind)}/file`, download: "" }, "Download"));
+        break;
+      case "error": text.append(render.error || "The video could not be made."); break;
+      case "cancelled": text.append("Cancelled."); break;
+      default: break;
+    }
+  }
+  $("video-bar").parentNode.hidden = !running;
+  $("video-bar").style.width = running ? `${(render.progress || 0) * 100}%` : "0";
+  $("video-cancel").hidden = !(running && render.kind === "burn");
+  $("video-track").disabled = running;
+  $("video-burn").disabled = running || demo;
+}
+
+async function followVideo(row, kind, ticket) {
+  for (;;) {
+    let render;
+    try { render = await call("GET", videoUrl(row, kind)); } catch (e) { render = { kind, status: "error", error: e.message }; }
+    if (ticket !== videoFollow || state.open !== row) return;
+    showVideo(render);
+    if (render.status === "done") { download(`${videoUrl(row, kind)}/file`); showStorage(); return; }
+    if (!["queued", "running"].includes(render.status)) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    if (ticket !== videoFollow || state.open !== row) return;
+  }
+}
+
+async function makeVideo(kind) {
+  const row = state.open;
+  if (!row) return;
+  const ticket = ++videoFollow;
+  showVideo({ kind, status: "running", progress: 0 });
+  await flushSave();            // the video gets the subtitles as they are on screen
+  try {
+    await call("POST", videoUrl(row, kind) + (kind === "burn" ? langQuery() : ""));
+  } catch (e) {
+    if (ticket === videoFollow) showVideo({ kind, status: "error", error: e.message });
+    return;
+  }
+  followVideo(row, kind, ticket);
+}
+
+async function cancelVideo() {
+  const row = state.open;
+  if (!row) return;
+  ++videoFollow;
+  await call("DELETE", videoUrl(row, "burn")).catch(() => {});
+  if (state.open === row) showVideo({ kind: "burn", status: "cancelled" });
+}
+
+/** The video buttons for a file with a picture, and a video that is still being made or is ready. */
+async function setupVideo(row) {
+  const ticket = ++videoFollow;
+  const out = $("video-out");
+  out.hidden = !(row.job && row.job.has_video);
+  $("video-burn-note").hidden = !(state.health && state.health.demo);
+  showVideo(null);
+  if (out.hidden) return;
+  for (const kind of ["burn", "track"]) {
+    const render = await call("GET", videoUrl(row, kind)).catch(() => null);
+    if (ticket !== videoFollow || state.open !== row) return;
+    if (render && ["queued", "running"].includes(render.status)) { showVideo(render); followVideo(row, kind, ticket); return; }
+    if (render && render.status === "done") { showVideo(render); return; }
+  }
+}
+
 function autosize(area) {
   area.style.height = "auto";
   area.style.height = `${area.scrollHeight + 2}px`;
@@ -587,12 +960,50 @@ function showCount(cue) {
   cue.dom.count.title = `Longest line: ${longest} characters. Advice: at most ${limit.chars} per line, ${limit.lines} line${limit.lines > 1 ? "s" : ""}.`;
 }
 
+/** Characters a second: every character counts, a line break counts as one space. */
+function cpsOf(cue) {
+  const seconds = cue.end - cue.start;
+  return seconds > 0 ? cue.text.replace(/\s+/g, " ").trim().length / seconds : Infinity;
+}
+
+const speedLimit = () => (isReels() ? Infinity : MAX_CPS);   // Reels captions follow the voice word by word
+const isTooFast = (cue) => cpsOf(cue) > speedLimit();
+
+function showSpeed(cue) {
+  const speed = cpsOf(cue), fast = speed > speedLimit();
+  cue.dom.cps.hidden = !fast;
+  if (!fast) return;
+  cue.dom.cps.textContent = `${Math.ceil(speed)} cps`;     // rounded up: 17.2 shows as 18
+  cue.dom.cps.title = `Too fast to read: ${speed.toFixed(1)} characters a second. Advice: at most ${MAX_CPS}. ` +
+    "Shorten the text or give the line more time.";
+}
+
+function showFastNote() {
+  const fast = state.cues.filter(isTooFast).length;
+  $("fast-note").hidden = !fast;
+  $("fast-text").textContent = `${fast} ${fast === 1 ? "line is" : "lines are"} too fast to read ` +
+    `(more than ${MAX_CPS} characters a second).`;
+}
+
+/** Go to the next line that is too fast, after the one being edited. */
+function nextFast() {
+  const from = state.cues.indexOf(state.lastFast);
+  const order = [...state.cues.slice(from + 1), ...state.cues.slice(0, from + 1)];
+  const cue = order.find(isTooFast);
+  if (!cue) return;
+  state.lastFast = cue;
+  cue.dom.node.scrollIntoView({ block: "nearest" });
+  cue.dom.area.focus();
+}
+
 function renderCues(focusIndex = -1) {
   const list = $("cues");
   const scroll = list.scrollTop;
   list.replaceChildren(...state.cues.map((cue, index) => buildCue(cue, index)));
   for (const cue of state.cues) autosize(cue.dom.area);
+  showFastNote();
   list.scrollTop = scroll;
+  showUnsureHint();
   if (focusIndex >= 0 && state.cues[focusIndex]) state.cues[focusIndex].dom.area.focus();
 }
 
@@ -609,6 +1020,8 @@ function buildCue(cue, index) {
       input.classList.remove("is-bad");
       cue[key] = value;
       input.value = fmtTime(value);
+      showSpeed(cue);
+      showFastNote();
       markDirty();
       if (key === "start") {
         state.cues.sort((a, b) => a.start - b.start);
@@ -625,6 +1038,17 @@ function buildCue(cue, index) {
     cue.text = area.value;
     autosize(area);
     showCount(cue);
+    if (isReels()) {                           // the highlight follows the new words
+      cue.words = retimeWords(cue);
+      showUnsure(cue);
+      showUnsureHint();
+    } else if (cue.words && cue.words.length) {       // the user has read and corrected this line
+      cue.words = [];
+      showUnsure(cue);
+      showUnsureHint();
+    }
+    showSpeed(cue);
+    showFastNote();
     markDirty();
     tick();
   });
@@ -636,6 +1060,9 @@ function buildCue(cue, index) {
   area.addEventListener("blur", () => { if (state.focused === cue) state.focused = null; });
 
   const count = h("span", { class: "cue-count" });
+  const unsure = h("span", { class: "cue-unsure" });
+  const marks = h("div", { class: "cue-marks", "aria-hidden": "true" });
+  const cps = h("span", { class: "cue-cps", hidden: true });
   const tools = h("span", { class: "cue-tools" },
     h("button", { type: "button", title: "Split this line at the cursor", onclick: () => splitCue(index) }, "Split"),
     index < state.cues.length - 1
@@ -644,11 +1071,69 @@ function buildCue(cue, index) {
   const number = h("button", { class: "cue-n", type: "button", title: "Play from here",
                                onclick: () => playFrom(cue) }, String(index + 1));
   const node = h("li", { class: "cue" }, number,
-    h("div", { class: "cue-times" }, timeInput("start", "Start"), "›", timeInput("end", "End"), tools, count),
-    area);
-  cue.dom = { node, area, count };
+    h("div", { class: "cue-times" }, timeInput("start", "Start"), "›", timeInput("end", "End"), tools, unsure, cps, count),
+    h("div", { class: "cue-text" }, marks, area));
+  cue.dom = { node, area, count, unsure, marks, cps };
   showCount(cue);
+  showUnsure(cue);
+  showSpeed(cue);
   return node;
+}
+
+// ---------- words the model was unsure of ----------
+
+const cueOut = (c) => ({ start: c.start, end: c.end, text: c.text, words: c.words || [] });
+
+function wordSpans(text, words) {
+  // Where each word of a cue sits in its text, found in order; a word no longer there is left out.
+  const spans = [];
+  let from = 0;
+  for (const word of words || []) {
+    const piece = word.text.trim();
+    const at = piece ? text.indexOf(piece, from) : -1;
+    if (at < 0) continue;
+    from = at + piece.length;
+    spans.push({ start: at, end: from, word });
+  }
+  return spans;
+}
+
+function unsureRanges(text, words) {
+  return wordSpans(text, words).filter((s) => s.word.probability < UNSURE_BELOW);
+}
+
+function showUnsure(cue) {
+  // The marks sit in a layer under the text field, letter for letter where the words are.
+  const ranges = unsureRanges(cue.text, cue.words);
+  const parts = [];
+  let at = 0;
+  for (const r of ranges) {
+    parts.push(cue.text.slice(at, r.start), h("mark", { class: "unsure" }, cue.text.slice(r.start, r.end)));
+    at = r.end;
+  }
+  parts.push(cue.text.slice(at) + "\n");
+  cue.dom.marks.replaceChildren(...parts);
+  cue.dom.unsure.textContent = ranges.length ? `${ranges.length} unsure` : "";
+  cue.dom.unsure.title = ranges.length ? `Unsure: ${ranges.map((r) => r.word.text.trim()).join(", ")}` : "";
+}
+
+function showUnsureHint() {
+  $("unsure-hint").hidden = !state.cues.some((c) => unsureRanges(c.text, c.words).length);
+}
+
+function nextUnsure() {
+  // From the cursor on to the next unsure word, in this line or a later one; after the last, the first.
+  const all = state.cues.flatMap((cue, index) => unsureRanges(cue.text, cue.words).map((r) => ({ cue, index, ...r })));
+  if (!all.length) return;
+  const here = state.focused ? state.cues.indexOf(state.focused) : -1;
+  const caret = state.focused ? state.focused.dom.area.selectionEnd : 0;
+  const next = all.find((w) => w.index > here || (w.index === here && w.start >= caret)) || all[0];
+  const area = next.cue.dom.area;
+  area.focus();
+  area.setSelectionRange(next.start, next.end);
+  next.cue.dom.node.scrollIntoView({ block: "nearest" });
+  if (player.paused && !state.unplayable && Number.isFinite(player.duration)) player.currentTime = next.word.start;
+  tick();
 }
 
 function playFrom(cue) {
@@ -669,8 +1154,13 @@ function splitCue(index) {
   }
   const first = cue.text.slice(0, at).trim(), second = cue.text.slice(at).trim();
   if (!first || !second) return;
-  const cut = cue.start + (cue.end - cue.start) * (first.length / (first.length + second.length));
-  state.cues.splice(index, 1, { start: cue.start, end: cut, text: first }, { start: cut, end: cue.end, text: second });
+  const spans = wordSpans(cue.text, cue.words);
+  const after = spans.find((s) => s.start >= at);
+  const cut = isReels() && after && after.word.start > cue.start && after.word.start < cue.end ? after.word.start
+    : cue.start + (cue.end - cue.start) * (first.length / (first.length + second.length));
+  state.cues.splice(index, 1,
+    { start: cue.start, end: cut, text: first, words: spans.filter((s) => s.start < at).map((s) => s.word) },
+    { start: cut, end: cue.end, text: second, words: spans.filter((s) => s.start >= at).map((s) => s.word) });
   renderCues(index + 1);
   markDirty();
 }
@@ -681,7 +1171,7 @@ function mergeCue(index) {
   const limit = limitOf(state.open);
   const joined = `${cue.text} ${next.text}`.replace(/\s+/g, " ").trim();
   const text = limit.lines > 1 ? wrapTwo(joined, limit.chars) : joined;
-  state.cues.splice(index, 2, { start: cue.start, end: next.end, text });
+  state.cues.splice(index, 2, { start: cue.start, end: next.end, text, words: [...(cue.words || []), ...(next.words || [])] });
   renderCues(index);
   markDirty();
 }
@@ -701,12 +1191,13 @@ function replaceAll() {
     if (pieces.length > 1) {
       count += pieces.length - 1;
       cue.text = pieces.join($("replace").value);
+      cue.words = isReels() ? retimeWords(cue) : [];
     }
   }
   $("tool-note").textContent = count ? `Replaced ${count}.` : "Not found.";
   if (count) {
     renderCues();
-    markDirty();
+    saveNow();
   }
 }
 
@@ -715,12 +1206,17 @@ function shiftAll() {
   if (!Number.isFinite(by) || by === 0) return;
   for (const cue of state.cues) {
     const length = cue.end - cue.start;
-    cue.start = Math.max(0, cue.start + by);
+    const moved = Math.max(0, cue.start + by) - cue.start;
+    cue.start += moved;
     cue.end = cue.start + length;
+    for (const word of cue.words || []) {
+      word.start = Math.max(0, word.start + moved);
+      word.end = Math.max(word.start, word.end + moved);
+    }
   }
   $("tool-note").textContent = `Moved every line by ${by} s.`;
   renderCues();
-  markDirty();
+  saveNow();
   tick();
 }
 
@@ -729,15 +1225,95 @@ async function resetEdits() {
   if (!row || !confirm("Undo every edit in this file?")) return;
   clearTimeout(state.saveTimer);
   state.saveTimer = null;
-  await call("DELETE", `/jobs/${row.jobId}/cues`);
-  state.cues = await call("GET", `/jobs/${row.jobId}/cues`);
-  row.job.edited = false;
+  state.known = [];        // nothing to send until the first result is back
+  await call("DELETE", `/jobs/${row.jobId}/cues${langQuery()}`);
+  setCues(await call("GET", `/jobs/${row.jobId}/cues${langQuery()}`));
+  const tr = translationsOf(row).find((t) => t.language === state.lang);
+  if (tr) tr.edited = false; else row.job.edited = false;
   updateRow(row);
   $("save-state").textContent = "";
   $("tool-note").textContent = "Edits undone.";
   renderCues();
   tick();
 }
+
+// ---------- Reels captions: big words, the spoken one lit ----------
+
+function isReels() {
+  return Boolean(state.open && state.open.job && state.open.job.style === "reels");
+}
+
+/** New words for an edited Reels caption. The same number of words keep their times; otherwise the
+ *  time of the old words (or of the caption) is shared out by the length of each new word. */
+function retimeWords(cue) {
+  const tokens = cue.text.split(/\s+/).filter(Boolean);
+  const old = cue.words || [];
+  if (old.length === tokens.length) {
+    return tokens.map((t, i) => ({ ...old[i], text: ` ${t}`, probability: old[i].text.trim() === t ? old[i].probability : 1 }));
+  }
+  const start = old.length ? old[0].start : cue.start;
+  const end = old.length ? Math.max(old[old.length - 1].end, start) : cue.end;
+  const total = tokens.reduce((n, t) => n + t.length, 0);
+  let at = start;
+  return tokens.map((t) => {
+    const from = at;
+    at += (end - start) * (t.length / total);
+    return { text: ` ${t}`, start: from, end: at, probability: 1 };
+  });
+}
+
+/** The word lit at this time: the last one that has started, the first from the start of the caption
+ *  (as app/ass.py writes the events); -1 outside the caption. */
+function litWord(cue, time) {
+  if (!cue || time < cue.start || time >= cue.end) return -1;
+  const spans = wordSpans(cue.text, cue.words);
+  if (spans.length > REELS.litMaxWords || cue.text.length > REELS.litMaxChars) return -1;   // shown plain, as in the file
+  let lit = spans.length ? 0 : -1;
+  spans.forEach((s, i) => { if (i > 0 && s.word.start <= time) lit = i; });
+  return lit;
+}
+
+let reelsShown = null;     // the caption the screen shows as words: { cue, text, spans }
+
+function showReels(cue, time) {
+  const caption = $("caption");
+  if (!cue) {
+    if (caption.textContent) caption.textContent = "";
+    reelsShown = null;
+    return;
+  }
+  if (!reelsShown || reelsShown.cue !== cue || reelsShown.text !== cue.text || reelsShown.words !== cue.words) {
+    const spans = wordSpans(cue.text, cue.words)
+      .map((s) => ({ ...s, node: h("span", { class: "w" }, cue.text.slice(s.start, s.end)) }));
+    const nodes = [];       // the text between the words stays plain
+    let at = 0;
+    for (const s of spans) {
+      nodes.push(cue.text.slice(at, s.start), s.node);
+      at = s.end;
+    }
+    nodes.push(cue.text.slice(at));
+    caption.replaceChildren(...nodes);
+    reelsShown = { cue, text: cue.text, words: cue.words, spans };
+  }
+  const lit = litWord(cue, time);
+  reelsShown.spans.forEach((s, i) => s.node.classList.toggle("is-lit", i === lit));
+}
+
+/** Size and place the caption like the burned video: the same parts of the picture as app/ass.py. */
+function reelsLook() {
+  const screen = $("screen");
+  const width = screen.clientWidth, height = screen.clientHeight;
+  if (!width || !height) return;
+  const usable = width * (1 - 2 * REELS.side);
+  const size = Math.min(height * REELS.fontHeight, usable / (REELS.chars * REELS.charWidth * REELS.em));
+  screen.style.setProperty("--reels-font", `${size * REELS.em}px`);
+  screen.style.setProperty("--reels-outline", `${Math.max(1, Math.round(size * REELS.outline))}px`);
+  screen.style.setProperty("--reels-shadow", `${Math.round(size * REELS.shadow)}px`);
+  screen.style.setProperty("--reels-side", `${REELS.side * 100}%`);
+  screen.style.setProperty("--reels-bottom", `${(height > width ? REELS.bottomTall : REELS.bottomWide) * 100}%`);
+}
+
+if (window.ResizeObserver) new ResizeObserver(reelsLook).observe($("screen"));
 
 // ---------- player ----------
 
@@ -754,7 +1330,11 @@ function tick() {
   const now = cueAt(time);
   const shown = !player.paused ? now : (state.focused || now);
   if (state.unplayable) {
-    setCaption(state.focused ? state.focused.text : "This file cannot be played here.\nThe text can still be edited.", false);
+    const why = state.open.job && state.open.job.source_kept === false
+      ? "The file is no longer kept in the app." : "This file cannot be played here.";
+    setCaption(state.focused ? state.focused.text : `${why}\nThe text can still be edited.`, false);
+  } else if (isReels()) {
+    showReels(shown, time);
   } else {
     setCaption(shown ? shown.text : "", false);
   }
@@ -788,6 +1368,7 @@ player.addEventListener("loadedmetadata", () => {
   screen.style.aspectRatio = isVideo ? `${player.videoWidth} / ${player.videoHeight}` : "";
   // A tall video gets a narrow screen, so it is not a small picture between black bars.
   screen.style.maxWidth = isVideo ? `calc(68vh * ${player.videoWidth / player.videoHeight})` : "";
+  reelsLook();
   tick();
 });
 player.addEventListener("error", () => {
@@ -848,12 +1429,15 @@ window.addEventListener("keydown", (e) => {
   togglePlay();
 });
 
-window.addEventListener("pagehide", () => {
-  if (!state.saveTimer || !state.open) return;      // send the last edit while the page goes away
-  const headers = { "Content-Type": "application/json" };
-  if (TOKEN) headers["X-Token"] = TOKEN;
-  fetch(`/jobs/${state.open.jobId}/cues`, { method: "PUT", headers, keepalive: true,
-    body: JSON.stringify(state.cues.map((c) => ({ start: c.start, end: c.end, text: c.text }))) });
+window.addEventListener("keydown", (e) => {
+  if (!state.open || e.code !== "KeyN" || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  e.preventDefault();
+  nextUnsure();
+});
+
+window.addEventListener("pagehide", sendLastEdit);
+document.addEventListener("visibilitychange", () => {      // a phone may close a page in the background without pagehide
+  if (document.visibilityState === "hidden") sendLastEdit();
 });
 
 $("settings").addEventListener("submit", (e) => { e.preventDefault(); createAll(); });
@@ -863,31 +1447,44 @@ $("settings").addEventListener("change", () => {
   settings.task = form.elements.task.value;
   settings.style = form.elements.style.value;
   settings.model = form.elements.model.value;
+  settings.hotwords = $("hotwords").value;
   store("gs.settings", settings);
   refresh();
 });
 
+$("hotwords").addEventListener("input", () => {
+  settings.hotwords = $("hotwords").value;
+  store("gs.settings", settings);
+});
 $("editor-back").addEventListener("click", closeEditor);
+$("resume-go").addEventListener("click", resumeAll);
+$("fast-next").addEventListener("click", nextFast);
 $("replace-all").addEventListener("click", replaceAll);
 $("shift-apply").addEventListener("click", shiftAll);
 $("reset-edits").addEventListener("click", resetEdits);
 document.querySelector(".editor-foot").addEventListener("click", (e) => {
   const format = e.target.dataset.format;
-  if (format && state.open) download(`/jobs/${state.open.jobId}/subtitles?format=${format}`);
+  if (format && state.open) download(`/jobs/${state.open.jobId}/subtitles?format=${format}${langQuery().replace("?", "&")}`);
 });
+$("video-track").addEventListener("click", () => makeVideo("track"));
+$("video-burn").addEventListener("click", () => makeVideo("burn"));
+$("video-cancel").addEventListener("click", cancelVideo);
 $("zip").addEventListener("click", () => {
   const ids = state.rows.filter(isDone).map((r) => r.jobId).join(",");
   download(`/zip?jobs=${ids}&format=srt`);
 });
 
 $("clear-all").addEventListener("click", async () => {
-  if (state.rows.length && !confirm("Delete the uploaded files and their subtitles from the app?")) return;
+  if ((state.rows.length || kept.length) &&
+      !confirm("Delete every file and all subtitles the app keeps, also the earlier work?")) return;
   if (state.open) await closeEditor();
   await call("POST", "/cleanup").catch(() => {});
   const saved = load("gs.rows", []);
   for (const row of state.rows) row.dom.node.remove();
   state.rows = [];
   await validateRows(saved);
+  showKept();
+  showStorage();
 });
 
 $("close-app").addEventListener("click", async () => {
@@ -959,6 +1556,11 @@ async function showStorage() {
       `copy (${fmtSize(spare.reduce((n, m) => n + m.size_bytes, 0))}) is not needed.`;
   }
   $("storage-models").textContent = text;
+  const work = storage.work, days = (n) => `${n} ${n === 1 ? "day" : "days"}`;
+  $("storage-work").textContent = !work ? "" :
+    `Your work: ${work.jobs} ${work.jobs === 1 ? "file" : "files"}, ${fmtSize(work.source_bytes + work.subtitle_bytes)}. ` +
+    `The app keeps a copy of each file ${days(work.keep_source_days)} after you last use it, ` +
+    `and the subtitles ${days(work.keep_subtitle_days)}.`;
   $("storage-beside").hidden = !beside.length;
   if (beside.length) $("beside-path").textContent = storage.beside_app.path;
 }
@@ -994,6 +1596,7 @@ function applyHealth(health) {
   $("privacy-local").hidden = health.demo;
   $("clear-all").hidden = health.demo;
   $("close-app").hidden = !TOKEN;
+  showTranslateSettings();
 }
 
 async function init() {
@@ -1005,6 +1608,7 @@ async function init() {
   const form = $("settings");
   form.elements.task.value = settings.task;
   form.elements.style.value = settings.style;
+  $("hotwords").value = settings.hotwords;
 
   for (;;) {
     try {
@@ -1017,10 +1621,11 @@ async function init() {
   showStorage();
   showGpu();
   await validateRows(load("gs.rows", []));
+  await showKept();
   setInterval(poll, 700);
   if (!state.health.demo) new EventSource("/presence");   // tells the desktop app that a tab is open
 }
 
-window.GS = { state, settings, fmtTime, parseTime, fmtClock, wrapTwo };
+window.GS = { state, settings, switchLang, fmtTime, parseTime, fmtClock, wrapTwo, unsureRanges, UNSURE_BELOW, retimeWords, litWord };
 refresh();
 init();

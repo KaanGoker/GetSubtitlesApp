@@ -97,3 +97,11 @@ def test_an_unreadable_file_keeps_the_times(tmp_path):
     bad.write_bytes(b"not a wav")
     before = [seg(0.7, 2.5, [("Hello", 0.7, 2.5)])]
     assert snap_to_speech(before, bad) == before
+
+
+def test_a_moved_word_keeps_its_probability(speech_at_one_second):
+    segment = seg(0.5, 2.4, [("Hello", 0.5, 1.4), ("there", 1.4, 2.4)])
+    segment["words"][0]["probability"] = 0.42
+    out = snap_starts([segment], envelope(speech_at_one_second))
+    assert out[0]["words"][0]["start"] > 0.5
+    assert out[0]["words"][0]["probability"] == 0.42

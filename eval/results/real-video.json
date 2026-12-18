@@ -1,0 +1,43 @@
+{
+  "mode": "full",
+  "style": "default",
+  "model": "turbo",
+  "language": "en",
+  "max_cps": 17,
+  "limits": {
+    "chars": 42,
+    "lines": 2,
+    "duration": 7.0
+  },
+  "machine": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "device": "cuda",
+  "compute_type": "float16",
+  "rows": [
+    {
+      "name": "how_to_eat_in_space",
+      "variant": "whisper",
+      "language": "en",
+      "audio_s": 268.971,
+      "wall_s": 198.077,
+      "rtf": 0.7364,
+      "style": "default",
+      "cues": 96,
+      "over_line_limit": 0.0,
+      "over_cps": 0.5208,
+      "over_duration": 0.0
+    },
+    {
+      "name": "how_to_eat_in_space",
+      "variant": "onset correction",
+      "language": "en",
+      "audio_s": 268.971,
+      "wall_s": 198.155,
+      "rtf": 0.7367,
+      "style": "default",
+      "cues": 91,
+      "over_line_limit": 0.0,
+      "over_cps": 0.5934,
+      "over_duration": 0.0
+    }
+  ]
+}

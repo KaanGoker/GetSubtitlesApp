@@ -10,7 +10,7 @@ Checks that the automated tests cannot do. Run them on the built Windows app bef
 ## Build
 
 - `bin\ffmpeg.exe` is in place, then `python build.py`.
-- `dist\GetSubtitles.exe` is the only file to ship. Zip it as `GetSubtitlesApp.zip`.
+- Ship `dist\GetSubtitles.exe` with `LICENSE` and `THIRD_PARTY_NOTICES.md` beside it. Zip the three as `GetSubtitlesApp.zip`.
 
 ## Windows app (clean machine or a new Windows user)
 
@@ -47,7 +47,7 @@ Checks that the automated tests cannot do. Run them on the built Windows app bef
 
 ## Hugging Face Space
 
-- Build from `Dockerfile.hf` (copied to the Space as `Dockerfile`, with the `app` folder and `requirements.txt`).
+- Build from `Dockerfile.hf` (copied to the Space as `Dockerfile`, with the `app` folder, `requirements.txt`, `LICENSE` and `THIRD_PARTY_NOTICES.md`).
 - The demo notice is shown, only the Fast model is offered, and a file over 500 MB is refused with a clear message.
 - An upload works on the Space itself (the check against requests from other sites compares Origin and Host behind the Hugging Face proxy).
 - Two browsers upload a file with the same name at the same time: each gets its own subtitles.

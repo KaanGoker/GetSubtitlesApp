@@ -72,6 +72,13 @@ def _frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+def _user_app_folder() -> Path:
+    """The per-user folder for an app's own data on Linux and macOS."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "GetSubtitles"
+    return Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "GetSubtitles"
+
+
 def storage_folder() -> Path:
     """Where the app keeps what it downloads.
 
@@ -80,11 +87,17 @@ def storage_folder() -> Path:
     """
     if os.name == "nt":
         return Path(os.getenv("LOCALAPPDATA", Path.home() / "AppData" / "Local")) / "GetSubtitles"
-    if _frozen() and sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "GetSubtitles"
     if _frozen():
-        return Path(os.getenv("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "GetSubtitles"
+        return _user_app_folder()
     return Path(os.getenv("HF_HOME", Path.home() / ".cache" / "huggingface"))
+
+
+def work_folder(storage: Path) -> Path:
+    """Where the app keeps your work (file copies, subtitles, videos): in its own folder. A run from
+    source on Linux or macOS keeps it in the per-user app folder, not in the Hugging Face cache."""
+    if os.name == "nt" or _frozen():
+        return storage / "work"
+    return _user_app_folder() / "work"
 
 
 FEEDBACK_MAIL = "nadirkaangoker@gmail.com"
@@ -92,14 +105,16 @@ FEEDBACK_MAIL = "nadirkaangoker@gmail.com"
 README = """GetSubtitles
 ============
 
-This folder holds what the GetSubtitles app downloads. You can delete it at any time;
-the app downloads again what it needs.
+This folder holds what the GetSubtitles app downloads, and your work. You can delete it
+when the app is closed; the app downloads again what it needs, but your kept subtitles go too.
 
 What is in it
 -------------
 hf{sep}                The Whisper models. Each one is downloaded the first time you use it:
                    Fast 0.5 GB, Balanced 1.5 GB, Turbo 1.6 GB, Best 3.1 GB.
 cuda{sep}              GPU support for NVIDIA cards, when you downloaded it from the page.
+work{sep}              Your work: a copy of each file you added, kept 3 days after you last use it,
+                   and its subtitles with your edits, kept 90 days. The page can delete it all.
 getsubtitles.log   What the app did on its last run. Add it to your mail when you report a problem.
 
 Free some space
@@ -136,6 +151,15 @@ def offers_gpu_download() -> bool:
     return os.name == "nt" or (_frozen() and sys.platform.startswith("linux"))
 
 
+def build_app(storage: Path):
+    from app.main import create_app
+    gpu_install = None
+    if offers_gpu_download():               # from source, the libraries come with pip, see the README
+        from app.gpu import install as gpu_install
+    return create_app(token=secrets.token_hex(16), storage_dir=storage, data_dir=work_folder(storage),
+                      gpu_install=gpu_install)
+
+
 def main() -> None:
     storage = storage_folder()
     if os.name == "nt" or _frozen():
@@ -158,13 +182,9 @@ def main() -> None:
         sys.stdout = sys.stderr = log.open("w", buffering=1, encoding="utf-8")
 
     import uvicorn
-    from app.main import create_app
 
     port = find_free_port(PORTS)
-    gpu_install = None
-    if offers_gpu_download():               # from source, the libraries come with pip, see the README
-        from app.gpu import install as gpu_install
-    app = create_app(token=secrets.token_hex(16), storage_dir=storage, gpu_install=gpu_install)
+    app = build_app(storage)
 
     def open_when_ready():
         deadline = time.time() + 60

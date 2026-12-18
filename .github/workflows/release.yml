@@ -45,15 +45,22 @@ jobs:
       - run: python build.py
       - name: One real job with the built app
         run: python tools/smoke_app.py ${{ matrix.binary }}
+      - name: License files beside the app
+        shell: bash
+        run: cp LICENSE THIRD_PARTY_NOTICES.md dist/
       - name: Pack (Windows)
         if: runner.os == 'Windows'
-        run: Compress-Archive -Path dist/GetSubtitles.exe -DestinationPath ${{ matrix.asset }}
+        run: Compress-Archive -Path dist/GetSubtitles.exe, dist/LICENSE, dist/THIRD_PARTY_NOTICES.md -DestinationPath ${{ matrix.asset }}
       - name: Pack (Linux)
         if: runner.os == 'Linux'
-        run: tar -czf ${{ matrix.asset }} -C dist GetSubtitles
+        run: tar -czf ${{ matrix.asset }} -C dist GetSubtitles LICENSE THIRD_PARTY_NOTICES.md
       - name: Pack (macOS)
         if: runner.os == 'macOS'
-        run: ditto -c -k --keepParent dist/GetSubtitles.app ${{ matrix.asset }}
+        run: |
+          mkdir pack
+          ditto dist/GetSubtitles.app pack/GetSubtitles.app
+          cp dist/LICENSE dist/THIRD_PARTY_NOTICES.md pack/
+          ditto -c -k pack ${{ matrix.asset }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}

@@ -1,26 +1,18 @@
 """The web page in a real browser, against the real app with a fake Whisper model."""
+import shutil
 import threading
 import time
 
 import httpx
 import pytest
 
+from tests.fake_translator import FakeTranslator
 from tests.fakes import FakeWhisper
 from tests.helpers import RecordingWhisper
+from tests.test_video import clips  # noqa: F401  (fixture: small generated videos)
 
 sync_api = pytest.importorskip("playwright.sync_api")
 expect = sync_api.expect
-
-
-@pytest.fixture(scope="session")
-def browser():
-    with sync_api.sync_playwright() as p:
-        try:
-            browser = p.chromium.launch()
-        except Exception as e:  # the browser is not installed: python -m playwright install chromium
-            pytest.skip(f"no browser for the page tests: {e}")
-        yield browser
-        browser.close()
 
 
 @pytest.fixture
@@ -358,6 +350,35 @@ def test_a_line_that_is_too_long_is_marked(open_page, media):
     expect(count).to_have_class("cue-count is-over")
 
 
+def test_a_line_too_fast_to_read_is_marked_while_its_text_and_time_change(open_page, media):
+    page, _ = open_page()
+    make_subtitles(page, media["one"])
+    first, second = page.locator(".cue").nth(0), page.locator(".cue").nth(1)
+    note = page.locator("#fast-note")
+    expect(first.locator(".cue-cps")).to_be_hidden()
+    expect(note).to_be_hidden()
+
+    first.locator("textarea").fill("This line has far too many words.")     # 34 characters in about a second
+    expect(first.locator(".cue-cps")).to_be_visible()
+    expect(first.locator(".cue-cps")).to_contain_text("cps")
+    expect(note).to_contain_text("1 line is too fast to read")
+    second.locator("textarea").fill("And this one has too many as well.")
+    expect(note).to_contain_text("2 lines are too fast to read")
+    page.locator("#fast-next").click()
+    expect(first.locator("textarea")).to_be_focused()
+    page.locator("#fast-next").click()
+    expect(second.locator("textarea")).to_be_focused()
+
+    start = page.evaluate("GS.state.cues[0].start")
+    end = first.locator("input").nth(1)
+    end.fill(page.evaluate("s => GS.fmtTime(s)", start + 3))                # more time to read it
+    end.press("Tab")
+    expect(first.locator(".cue-cps")).to_be_hidden()
+    expect(note).to_contain_text("1 line is too fast to read")
+    saved(page)
+    assert page.problems == []
+
+
 def test_the_screen_shows_the_line_at_the_playback_position(open_page, media):
     page, _ = open_page()
     make_subtitles(page, media["one"])
@@ -392,6 +413,93 @@ def test_back_to_settings_closes_the_editor(open_page, media):
     expect(page.locator("#settings")).to_be_visible()
     expect(page.locator("#editor")).to_be_hidden()
     expect(page.locator("#caption")).to_contain_text("Done.")
+
+
+# ---------- nothing is lost when the tab or the app closes ----------
+
+def test_edited_subtitles_can_be_opened_again_after_the_app_restarts(open_page, media, live_server):
+    page, _ = open_page()
+    make_subtitles(page, media["one"])
+    page.locator(".cue textarea").first.fill("Kept after a restart.")
+    saved(page)
+    live_server.servers[-1].should_exit = True
+
+    page, _ = open_page()               # the same folder; another port, so the page remembers nothing
+    expect(page.locator("#rows .row")).to_have_count(0)
+    recent = page.locator("#recent")
+    expect(recent).to_be_visible()
+    expect(recent.locator(".row-name")).to_have_text("one track.wav")
+    expect(recent.locator(".row-meta")).to_contain_text("edited")
+    recent.locator(".btn", has_text="Open").click()
+    expect(page.locator("#editor")).to_be_visible()
+    expect(page.locator(".cue textarea").first).to_have_value("Kept after a restart.")
+    expect(recent).to_be_hidden()
+    assert page.problems == []
+
+
+def test_kept_subtitles_whose_file_copy_is_gone_can_still_be_edited(open_page, media, live_server, tmp_path):
+    page, _ = open_page()
+    make_subtitles(page, media["one"])
+    live_server.servers[-1].should_exit = True
+    for copy in (tmp_path / "data").glob("*.src"):
+        copy.unlink()                    # its days are over
+
+    page, _ = open_page()
+    expect(page.locator("#recent .row-meta")).to_contain_text("file no longer kept")
+    page.locator("#recent .btn", has_text="Open").click()
+    expect(page.locator("#caption")).to_contain_text("The file is no longer kept in the app.")
+    expect(page.locator(".cue textarea").first).to_have_value("Hello there.")
+
+
+def test_a_batch_that_stopped_with_the_app_resumes_with_one_click(open_page, media, tmp_path):
+    page, _ = open_page()
+    RecordingWhisper.gate = threading.Event()
+    add(page, media["one"], media["two"])
+    create(page)
+    expect(page.locator(".row").nth(1).locator(".row-meta")).to_contain_text("waiting in line")
+    shutil.copytree(tmp_path / "data", tmp_path / "after")     # the power goes: only the disk counts
+
+    page, _ = open_page(data_dir=tmp_path / "after")
+    expect(page.locator("#resume")).to_contain_text("2 files stopped when the app closed.")
+    expect(page.locator("#recent .row-meta").first).to_contain_text("stopped when the app closed")
+    RecordingWhisper.gate.set()
+    page.locator("#resume-go").click()
+    expect(page.locator("#rows .row.is-done")).to_have_count(2)
+    expect(page.locator("#resume")).to_be_hidden()
+    expect(page.locator("#recent")).to_be_hidden()
+    assert page.problems == []
+
+
+def test_removing_a_finished_file_keeps_it_under_earlier_work_until_it_is_deleted(open_page, media):
+    page, base = open_page()
+    make_subtitles(page, media["one"])
+    job_id = job_id_of(page)
+    page.locator(".row .btn-x").click()
+    expect(page.locator("#rows .row")).to_have_count(0)
+    expect(page.locator("#recent .row")).to_have_count(1)
+    assert httpx.get(f"{base}/jobs/{job_id}").status_code == 200
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.locator("#recent .btn-x").click()
+    expect(page.locator("#recent")).to_be_hidden()
+    assert httpx.get(f"{base}/jobs/{job_id}").status_code == 404
+
+
+def test_footer_says_how_much_work_is_kept_and_for_how_long(open_page, media, tmp_path):
+    page, _ = open_page(token="secret", storage_dir=tmp_path / "GetSubtitles", models_cache=tmp_path / "hf")
+    make_subtitles(page, media["one"])
+    work = page.locator("#storage-work")
+    expect(work).to_contain_text("Your work: 1 file")
+    expect(work).to_contain_text("3 days")
+    expect(work).to_contain_text("90 days")
+
+
+def test_the_demo_shows_no_earlier_work(open_page, media, live_server):
+    page, _ = open_page(demo=True)
+    make_subtitles(page, media["one"])
+    page.locator(".row .btn-x").click()
+    expect(page.locator("#rows .row")).to_have_count(0)
+    expect(page.locator("#recent")).to_be_hidden()
+    expect(page.locator("#resume")).to_be_hidden()
 
 
 # ---------- the app around the page ----------
@@ -642,3 +750,352 @@ def test_gpu_offer_is_hidden_without_a_gpu(open_page, tmp_path):
     page, _ = open_page(token="secret", storage_dir=tmp_path, gpu_install=lambda f, p: None,
                         gpu_present=lambda: False)
     expect(page.locator("#gpu-offer")).to_be_hidden()
+
+
+# ---------- names and terms ----------
+
+def test_names_and_terms_reach_the_model_for_every_file_and_are_remembered(open_page, media):
+    page, _ = open_page()
+    field = page.locator("#hotwords")
+    expect(field).to_have_attribute("placeholder", "Kaan Goker, Leuven, Klikers")
+    expect(field).to_have_attribute("maxlength", "200")
+    field.fill("Tilki, Dilruba")
+    add(page, media["one"], media["two"])
+    create(page)
+    expect(page.locator(".row.is-done")).to_have_count(2)
+    assert sorted(c["hotwords"] for c in FakeWhisper.calls) == ["Tilki, Dilruba", "Tilki, Dilruba"]
+    page.reload()
+    expect(page.locator("#hotwords")).to_have_value("Tilki, Dilruba")
+
+
+# ---------- words the model was unsure of ----------
+
+def unsure(page):
+    return page.locator(".cue mark.unsure")
+
+
+def test_unsure_words_are_marked_and_the_marks_go_when_the_line_is_edited(open_page, media):
+    FakeWhisper.probabilities = {"there.": 0.31, "test.": 0.2, "is": 0.5}   # 0.5 is not unsure
+    page, base = open_page()
+    make_subtitles(page, media["one"])
+    expect(unsure(page)).to_have_text(["there.", "test."])
+    expect(page.locator(".cue").first.locator(".cue-unsure")).to_have_text("1 unsure")
+    expect(page.locator("#unsure-hint")).to_be_visible()
+    expect(page.locator("#unsure-hint")).to_contain_text("Alt+N")
+    page.locator(".cue textarea").first.fill("Hello there, Kaan.")
+    expect(unsure(page)).to_have_text(["test."])
+    expect(page.locator(".cue").first.locator(".cue-unsure")).to_have_text("")
+    saved(page)
+    page.locator("#editor-back").click()                       # the saved marks come back on reopening
+    page.locator(".row button", has_text="Edit").click()
+    expect(unsure(page)).to_have_text(["test."])
+    assert page.problems == []
+
+
+def test_without_unsure_words_there_are_no_marks_and_no_hint(open_page, media):
+    page, _ = open_page()
+    make_subtitles(page, media["one"])
+    expect(unsure(page)).to_have_count(0)
+    expect(page.locator("#unsure-hint")).to_be_hidden()
+
+
+def test_alt_n_jumps_to_the_next_unsure_word_and_wraps_around(open_page, media):
+    FakeWhisper.probabilities = {"Hello": 0.3, "is": 0.4}
+    page, _ = open_page()
+    make_subtitles(page, media["one"])
+    areas = page.locator(".cue textarea")
+    selection = "() => [document.activeElement.value.slice(document.activeElement.selectionStart, document.activeElement.selectionEnd), [...document.querySelectorAll('.cue textarea')].indexOf(document.activeElement)]"
+    page.keyboard.press("Alt+n")
+    assert page.evaluate(selection) == ["Hello", 0]
+    page.keyboard.press("Alt+n")
+    assert page.evaluate(selection) == ["is", 1]
+    page.keyboard.press("Alt+n")
+    assert page.evaluate(selection) == ["Hello", 0]
+    expect(areas.first).to_have_value("Hello there.")          # jumping types nothing
+
+
+def test_split_and_join_keep_the_marks(open_page, media):
+    FakeWhisper.segments = [("Hello there my friend.", 0.0, 2.0)]
+    FakeWhisper.probabilities = {"Hello": 0.3, "friend.": 0.2}
+    page, _ = open_page()
+    make_subtitles(page, media["one"])
+    page.locator(".cue").first.hover()
+    page.locator(".cue-tools button", has_text="Split").first.click()
+    expect(page.locator(".cue")).to_have_count(2)
+    expect(unsure(page)).to_have_text(["Hello", "friend."])
+    page.locator(".cue").first.hover()
+    page.locator(".cue-tools button", has_text="Join").first.click()
+    expect(page.locator(".cue")).to_have_count(1)
+    expect(unsure(page)).to_have_text(["Hello", "friend."])
+
+
+def test_unsure_word_helper_finds_each_word_in_the_line(open_page):
+    page, _ = open_page()
+    found = page.evaluate("""GS.unsureRanges('Hello there,\\nmy friend.', [
+        {text: ' Hello', probability: 0.9}, {text: ' there,', probability: 0.1},
+        {text: ' my', probability: 0.49}, {text: ' friend.', probability: 0.5}]).map(r => [r.start, r.end])""")
+    assert found == [[6, 12], [13, 15]]
+    assert page.evaluate("GS.UNSURE_BELOW") == 0.5
+
+
+# ---------- videos made from the subtitles ----------
+
+
+def test_audio_files_get_no_video_buttons(open_page, media):
+    page, _ = open_page()
+    make_subtitles(page, media["one"])
+    expect(page.locator("#video-out")).to_be_hidden()
+    expect(page.locator(".editor-foot [data-format=ass]")).to_be_visible()
+
+
+def test_ass_downloads_from_the_editor(open_page, clips):
+    page, _ = open_page()
+    make_subtitles(page, clips["wide"])
+    with page.expect_download() as info:
+        page.locator(".editor-foot [data-format=ass]").click()
+    assert info.value.suggested_filename == "my clip.ass"
+
+
+def test_video_with_a_subtitle_track_downloads(open_page, clips):
+    page, _ = open_page()
+    make_subtitles(page, clips["wide"])
+    expect(page.locator("#video-out")).to_be_visible()
+    with page.expect_download(timeout=20000) as info:
+        page.locator("#video-track").click()
+    assert info.value.suggested_filename == "my clip.subtitled.mp4"
+    expect(page.locator("#video-text")).to_contain_text("my clip.subtitled.mp4")
+    assert page.problems == []
+
+
+def test_a_made_video_counts_in_the_storage_line(open_page, clips, tmp_path):
+    page, _ = open_page(token="secret", storage_dir=tmp_path / "GetSubtitles", models_cache=tmp_path / "hf")
+    make_subtitles(page, clips["wide"])
+    work = page.locator("#storage-work")
+    expect(work).to_contain_text("Your work: 1 file")
+    before = work.text_content()
+    with page.expect_download(timeout=20000):
+        page.locator("#video-track").click()
+    expect(work).not_to_have_text(before)
+    expect(work).to_contain_text("Your work: 1 file")
+
+
+def test_burned_in_video_shows_progress_and_downloads(open_page, clips):
+    page, _ = open_page()
+    make_subtitles(page, clips["wide"])
+    with page.expect_download(timeout=30000) as info:
+        page.locator("#video-burn").click()
+        expect(page.locator("#video-burn")).to_be_disabled()
+    assert info.value.suggested_filename == "my clip.burned.mp4"
+    expect(page.locator("#video-burn")).to_be_enabled()
+    expect(page.locator("#video-cancel")).to_be_hidden()
+    assert page.problems == []
+
+
+def test_a_burn_can_be_cancelled_from_the_page(open_page, clips):
+    page, _ = open_page()
+    make_subtitles(page, clips["wide"])
+    page.route("**/videos/burn", lambda route: route.fulfill(json={   # hold the render at 40%
+        "kind": "burn", "status": "running", "progress": 0.4, "error": None, "filename": None})
+        if route.request.method == "GET" else route.continue_())
+    page.locator("#video-burn").click()
+    expect(page.locator("#video-text")).to_contain_text("40%")
+    expect(page.locator("#video-cancel")).to_be_visible()
+    page.locator("#video-cancel").click()
+    expect(page.locator("#video-text")).to_have_text("Cancelled.")
+    expect(page.locator("#video-burn")).to_be_enabled()
+
+
+def test_a_failed_render_says_why(open_page, clips):
+    page, _ = open_page()
+    make_subtitles(page, clips["wide"])
+    page.route("**/videos/burn", lambda route: route.fulfill(json={
+        "kind": "burn", "status": "error", "progress": 0, "filename": None,
+        "error": "The video could not be made: Error initializing filter 'subtitles'"})
+        if route.request.method == "GET" else route.continue_())
+    page.locator("#video-burn").click()
+    expect(page.locator("#video-text")).to_contain_text("Error initializing filter")
+    expect(page.locator("#video-status")).to_have_class("video-status is-error")
+
+
+def test_the_demo_offers_the_track_and_points_to_the_app_for_burning(open_page, clips):
+    page, _ = open_page(demo=True)
+    make_subtitles(page, clips["wide"])
+    expect(page.locator("#video-track")).to_be_enabled()
+    expect(page.locator("#video-burn")).to_be_disabled()
+    expect(page.locator("#video-burn-note")).to_be_visible()
+    expect(page.locator("#video-burn-note a")).to_have_attribute(
+        "href", "https://github.com/KaanGoker/GetSubtitlesApp/releases/latest")
+
+
+# ---------- translations ----------
+
+def translate_open(page, lang):
+    page.locator("#translate-to").select_option(lang)
+    page.locator("#translate-go").click()
+
+
+def test_the_editor_translates_and_switches_between_languages(open_page, media):
+    page, base = open_page()
+    make_subtitles(page, media["one"])
+    expect(page.locator("#langs .lang-tab")).to_have_count(1)
+    expect(page.locator("#langs .lang-tab").first).to_have_text("Original · English")
+    translate_open(page, "tr")
+    tab = page.locator('#langs [data-lang="tr"]')
+    expect(tab).to_have_text("Turkish")
+    expect(tab).to_be_enabled()
+    tab.click()
+    expect(tab).to_have_attribute("aria-selected", "true")
+    expect(page.locator(".cue textarea").first).to_have_value("(tr) Hello there.")
+    page.locator('#langs [data-lang=""]').click()
+    expect(page.locator(".cue textarea").first).to_have_value("Hello there.")
+    expect(page.locator(".row-meta")).to_contain_text("also in Turkish")
+    assert page.problems == []
+
+
+def test_an_edit_in_a_translation_is_saved_to_that_language_only(open_page, media):
+    page, base = open_page()
+    make_subtitles(page, media["one"])
+    translate_open(page, "nl")
+    page.locator('#langs [data-lang="nl"]').click()
+    expect(page.locator(".cue textarea").first).to_have_value("(nl) Hello there.")
+    page.locator(".cue textarea").first.fill("Hallo daar.")
+    saved(page)
+    job_id = job_id_of(page)
+    assert "Hallo daar." in httpx.get(f"{base}/jobs/{job_id}/subtitles?lang=nl").text
+    assert "Hallo daar." not in httpx.get(f"{base}/jobs/{job_id}/subtitles").text
+
+
+def test_downloads_follow_the_language_shown(open_page, media):
+    page, _ = open_page()
+    make_subtitles(page, media["one"])
+    translate_open(page, "de")
+    page.locator('#langs [data-lang="de"]').click()
+    expect(page.locator(".cue textarea").first).to_have_value("(de) Hello there.")
+    with page.expect_download() as info:
+        page.locator('.editor-foot [data-format="vtt"]').click()
+    assert info.value.suggested_filename == "one track.de.vtt"
+
+
+def test_a_running_translation_shows_its_progress_and_cannot_be_opened_yet(open_page, media):
+    page, _ = open_page()
+    make_subtitles(page, media["one"])
+    FakeTranslator.gate = threading.Event()
+    translate_open(page, "fr")
+    tab = page.locator('#langs [data-lang="fr"]')
+    expect(tab).to_be_disabled()
+    FakeTranslator.gate.set()
+    expect(tab).to_be_enabled()
+
+
+def test_languages_chosen_in_the_settings_are_translated_after_the_run(open_page, media):
+    page, _ = open_page()
+    page.locator("#translate-add").select_option("tr")
+    page.locator("#translate-add").select_option("nl")
+    expect(page.locator("#translate-chips .lang-chip")).to_have_count(2)
+    page.reload()
+    expect(page.locator("#translate-chips .lang-chip")).to_have_count(2)      # remembered
+    make_subtitles(page, media["one"])
+    expect(page.locator('#langs [data-lang="tr"]')).to_be_enabled()
+    expect(page.locator('#langs [data-lang="nl"]')).to_be_enabled()
+    assert {c[2] for c in FakeTranslator.calls} == {"tr", "nl"}
+
+
+def test_a_failed_translation_says_why(open_page, media):
+    page, _ = open_page()
+    make_subtitles(page, media["one"])
+    FakeTranslator.fail = "The translation model could not be downloaded."
+    translate_open(page, "tr")
+    expect(page.locator("#lang-note")).to_contain_text("could not be downloaded")
+    expect(page.locator('#langs [data-lang="tr"]')).to_contain_text("failed")
+
+
+def test_burn_in_names_the_language_shown(open_page, clips):
+    page, _ = open_page()
+    make_subtitles(page, clips["wide"])
+    translate_open(page, "tr")
+    page.locator('#langs [data-lang="tr"]').click()
+    expect(page.locator("#video-burn")).to_have_text("Video with burned-in subtitles (Turkish)")
+
+
+def test_the_demo_points_to_the_app_for_translation(open_page, media):
+    page, _ = open_page(demo=True)
+    expect(page.locator("#translate-demo")).to_be_visible()
+    expect(page.locator("#translate-add")).to_be_disabled()
+    make_subtitles(page, media["one"])
+    expect(page.locator("#translate-more")).to_be_hidden()
+
+
+# ---------- the last edit, when the tab closes right after it ----------
+
+def long_file(page, media, words=12):
+    """300 lines with words: together far above the 64 KB a closing page may send."""
+    FakeWhisper.segments = [(" ".join(f"w{i}" for _ in range(words)), i * 4.0, i * 4.0 + 4) for i in range(300)]
+    make_subtitles(page, media["one"])
+    assert page.evaluate("JSON.stringify(GS.state.cues.map((c) => c.words)).length") > 64 * 1024
+
+
+def kept_cues(base, job_id, done):
+    deadline = time.time() + 5
+    while True:
+        cues = httpx.get(f"{base}/jobs/{job_id}/cues").json()
+        if done(cues) or time.time() > deadline:
+            return cues
+        time.sleep(0.05)
+
+
+def test_the_last_edit_is_saved_when_the_tab_closes_at_once(open_page, media):
+    page, base = open_page()
+    long_file(page, media)
+    job_id = job_id_of(page)
+    before = httpx.get(f"{base}/jobs/{job_id}/cues").json()
+    page.locator(".cue textarea").nth(250).fill("The last edit.")
+    page.goto("about:blank")
+    cues = kept_cues(base, job_id, lambda c: c[250]["text"] == "The last edit.")
+    assert cues[250]["text"] == "The last edit."
+    assert cues[:250] + cues[251:] == before[:250] + before[251:]       # every other line, with its words
+
+
+def test_a_split_and_an_edit_before_the_tab_closes_are_both_saved(open_page, media):
+    page, base = open_page()
+    long_file(page, media)
+    job_id = job_id_of(page)
+    page.evaluate("""() => {            // a normal save never gets through: the page closes before it is done
+        const real = window.fetch;
+        window.fetch = (url, options = {}) => options.method === "PUT" ? new Promise(() => {}) : real(url, options);
+    }""")
+    page.locator(".cue").nth(100).hover()
+    page.locator(".cue").nth(100).get_by_role("button", name="Split").click()
+    page.locator(".cue textarea").nth(200).fill("Edited after the split.")
+    page.goto("about:blank")
+    cues = kept_cues(base, job_id, lambda c: len(c) == 301)
+    assert len(cues) == 301 and cues[200]["text"] == "Edited after the split."
+    assert cues[100]["words"] and cues[101]["words"]
+
+
+def test_the_edit_is_sent_when_the_page_goes_to_the_background(open_page, media):
+    page, base = open_page()
+    long_file(page, media)
+    job_id = job_id_of(page)
+    page.evaluate("""() => {
+        const area = document.querySelectorAll(".cue textarea")[7];
+        area.value = "Sent from the background.";
+        area.dispatchEvent(new Event("input"));
+        Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        if (GS.state.saveTimer) throw new Error("still waiting");
+    }""")
+    assert kept_cues(base, job_id, lambda c: c[7]["text"].startswith("Sent"))[7]["text"] == "Sent from the background."
+    saved(page)
+    assert page.problems == []
+
+
+def test_a_closing_reels_tab_keeps_the_word_times(open_page, media):
+    page, base = open_page()
+    page.locator("input[name=style][value=reels]").check(force=True)
+    FakeWhisper.segments = [("One two.", i * 1.0, i + 1.0) for i in range(300)]
+    make_subtitles(page, media["one"])
+    job_id = job_id_of(page)
+    page.locator(".cue textarea").nth(299).fill("One three.")
+    page.goto("about:blank")
+    last = kept_cues(base, job_id, lambda c: c[299]["text"] == "One three.")[299]
+    assert [(w["text"], w["start"], w["end"]) for w in last["words"]] == [(" One", 299.0, 299.5), (" three.", 299.5, 300.0)]

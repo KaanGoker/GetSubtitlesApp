@@ -1,7 +1,7 @@
 import pytest
 
 from app.engine import Cancelled, Engine
-from tests.fakes import FakeWhisper
+from tests.fakes import FakeBatched, FakeWhisper
 
 
 def no_download(size, on_progress):
@@ -10,6 +10,7 @@ def no_download(size, on_progress):
 
 def make_engine(device="cpu", **kwargs):
     kwargs.setdefault("download", no_download)
+    kwargs.setdefault("batched_factory", FakeBatched)
     return Engine(model_factory=FakeWhisper, detect_device=lambda: device, **kwargs)
 
 
@@ -42,7 +43,13 @@ def test_segments_come_back_as_plain_dicts_with_raw_word_text():
     result = run(make_engine())
     first = result["segments"][0]
     assert first["text"] == " Hello there."
-    assert first["words"][0] == {"text": " Hello", "start": 0.0, "end": 0.5}
+    assert first["words"][0] == {"text": " Hello", "start": 0.0, "end": 0.5, "probability": 0.95}
+
+
+def test_each_word_keeps_how_sure_the_model_was():
+    FakeWhisper.probabilities = {"there.": 0.31}
+    words = run(make_engine())["segments"][0]["words"]
+    assert [w["probability"] for w in words] == [0.95, 0.31]
 
 
 def test_progress_rises_to_the_end_of_the_audio():
@@ -220,3 +227,130 @@ def test_cuda_libs_load_needs_cublas_and_cudnn():
     assert cuda_libs_load(loader, windows=True) is False
     assert loaded == ["cublas64_12.dll", "cudnn64_9.dll"]
     assert cuda_libs_load(lambda name: None, windows=False) is True
+
+
+def test_names_and_terms_reach_the_model_as_hotwords_without_a_prefix():
+    run(make_engine(), hotwords="Kaan Goker, Leuven")
+    assert FakeWhisper.calls[0]["hotwords"] == "Kaan Goker, Leuven"
+    assert FakeWhisper.calls[0].get("prefix") is None     # a prefix would switch the hotwords off
+
+
+def test_without_names_and_terms_no_hotwords_are_sent():
+    run(make_engine(), hotwords="")
+    assert FakeWhisper.calls[0]["hotwords"] is None
+
+
+
+# ---------- batched decoding on the GPU ----------
+
+def test_the_gpu_decodes_one_window_at_a_time_by_default():
+    # Batches dropped the opening words after a pause (eval/results/batch-check.json).
+    run(make_engine(device="cuda"))
+    assert "batched" not in FakeWhisper.calls[0]
+
+
+def test_a_passing_gpu_error_gets_one_more_gpu_try_by_default():
+    gpu_fails(1)
+    result = run(make_engine(device="cuda"))
+    assert result["device"] == "cuda"
+    assert [(c["device"], c.get("batched", False)) for c in FakeWhisper.calls] == [("cuda", False), ("cuda", False)]
+
+
+def test_the_gpu_decodes_in_batches_with_the_same_options():
+    from app.engine import BATCH_SIZE
+    run(make_engine(device="cuda", gpu_batched=True), hotwords="Leuven")
+    call = FakeWhisper.calls[0]
+    assert call["batched"] is True and call["batch_size"] == BATCH_SIZE
+    assert call["without_timestamps"] is False          # segments end at sentences, as without batches
+    assert call["word_timestamps"] is True and call["vad_filter"] is True
+    assert call["language_detection_segments"] == 4
+    assert call["hotwords"] == "Leuven"
+
+
+def test_the_cpu_decodes_one_window_at_a_time():
+    run(make_engine())
+    assert "batched" not in FakeWhisper.calls[0]
+
+
+def test_progress_and_cancelling_still_work_in_batches():
+    seen = []
+    with pytest.raises(Cancelled):
+        run(make_engine(device="cuda", gpu_batched=True), on_progress=seen.append,
+            should_cancel=lambda: len(seen) >= 1)
+    assert len(seen) == 1
+
+
+# ---------- a GPU error that is not about missing libraries ----------
+
+def gpu_fails(times, message="CUDA failed with error out of memory"):
+    FakeWhisper.fail_on_device = {"cuda"}
+    FakeWhisper.fail_message = message
+    FakeWhisper.fail_times = times
+
+
+def test_one_passing_gpu_error_is_retried_on_the_gpu_without_batches():
+    gpu_fails(1)
+    engine = make_engine(device="cuda", gpu_batched=True)
+    result = run(engine)
+    assert result["device"] == "cuda"
+    assert [(c["device"], c.get("batched", False)) for c in FakeWhisper.calls] == [("cuda", True), ("cuda", False)]
+    assert engine.device == "cuda"
+
+
+def test_a_gpu_error_that_comes_back_moves_this_job_to_cpu_but_not_the_next_one():
+    gpu_fails(2)
+    engine = make_engine(device="cuda")
+    assert run(engine)["device"] == "cpu"
+    assert [c["device"] for c in FakeWhisper.calls] == ["cuda", "cuda", "cpu"]
+    assert engine.device == "cuda"
+    assert run(engine)["device"] == "cuda"
+
+
+def test_missing_gpu_libraries_go_straight_to_cpu_for_the_session():
+    gpu_fails(None, "Library libcublas.so.12 is not found or cannot be loaded")
+    engine = make_engine(device="cuda")
+    assert run(engine)["device"] == "cpu"
+    assert [c["device"] for c in FakeWhisper.calls] == ["cuda", "cpu"]
+    assert engine.device == "cpu"
+
+
+def test_missing_libraries_found_on_the_retry_also_end_the_gpu_for_the_session():
+    gpu_fails(None)
+    FakeWhisper.fail_times = 2
+    engine = make_engine(device="cuda")
+    original = FakeWhisper.transcribe
+
+    def second_says_cudnn(self, path, **kwargs):
+        if len(FakeWhisper.calls) == 1:
+            FakeWhisper.fail_message = "Could not load library libcudnn_ops.so.9"
+        return original(self, path, **kwargs)
+
+    FakeWhisper.transcribe = second_says_cudnn
+    try:
+        assert run(engine)["device"] == "cpu"
+    finally:
+        FakeWhisper.transcribe = original
+    assert engine.device == "cpu"
+
+
+def test_cancelling_during_the_gpu_retry_is_not_taken_for_a_failure():
+    gpu_fails(1)
+    with pytest.raises(Cancelled):
+        run(make_engine(device="cuda"), should_cancel=lambda: len(FakeWhisper.calls) == 2)
+    assert [c["device"] for c in FakeWhisper.calls] == ["cuda", "cuda"]
+
+
+@pytest.mark.parametrize("message,setup", [
+    ("Library libcublas.so.12 is not found or cannot be loaded", True),
+    ("Library cublas64_12.dll is not found or cannot be loaded", True),
+    ("Could not load library cudnn_ops64_9.dll. Error code 126", True),
+    ("Unable to load any of {libcudnn_ops.so.9.1.0, libcudnn_ops.so.9.1, libcudnn_ops.so.9}", True),
+    ("CUDA failed with error CUDA driver version is insufficient for CUDA runtime version", True),
+    ("CUDA failed with error no CUDA-capable device is detected", True),
+    ("CUDA failed with error out of memory", False),
+    ("cuBLAS failed with status CUBLAS_STATUS_ALLOC_FAILED", False),
+    ("CUDA failed with error unspecified launch failure", False),
+])
+def test_gpu_errors_are_told_apart(message, setup):
+    from app.engine import gpu_setup_error
+    assert gpu_setup_error(RuntimeError(message)) is setup

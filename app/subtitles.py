@@ -1,11 +1,13 @@
 """Subtitle building and writing. Pure functions, no model and no files.
 
 Words and segments are plain dicts:
-    word    = {"text": " Hello", "start": 0.0, "end": 0.4}   (text as Whisper returns it)
+    word    = {"text": " Hello", "start": 0.0, "end": 0.4, "probability": 0.9}
+              (text as Whisper returns it; probability: how sure the model was of the word)
     segment = {"text": " Hello there.", "start": 0.0, "end": 1.5, "words": [word, ...]}
 """
+import math
 import textwrap
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import List
 
 
@@ -14,6 +16,34 @@ class Cue:
     start: float
     end: float
     text: str
+    words: List[dict] = field(default_factory=list, compare=False)   # for the editor, not the files
+
+
+# ---------- limits ----------
+
+MAX_CUE_CHARS = 500         # far above two lines of 42; keeps every file it writes small
+MAX_CUE_WORDS = 500
+MAX_WORD_CHARS = 200
+
+
+def within_limits(cues: List[Cue]) -> List[Cue]:
+    """The cues as the app accepts them back from the page. On noise Whisper can write one endless
+    word, a word of no length, or a time that is no number."""
+    out = []
+    for c in cues:
+        if not (math.isfinite(c.start) and math.isfinite(c.end)):
+            continue
+        start = max(0.0, c.start)
+        words = []
+        for w in c.words[:MAX_CUE_WORDS]:
+            if not (math.isfinite(w["start"]) and math.isfinite(w["end"])):
+                continue
+            w = dict(w, text=w["text"][:MAX_WORD_CHARS], start=max(0.0, w["start"]), end=max(0.0, w["end"]))
+            if not 0 <= w.get("probability", 1.0) <= 1:
+                w["probability"] = 1.0
+            words.append(w)
+        out.append(Cue(start, c.end if c.end > start else start + 0.001, c.text[:MAX_CUE_CHARS], words))
+    return out
 
 
 # ---------- writers ----------
@@ -56,6 +86,21 @@ def to_vtt(cues: List[Cue]) -> str:
 
 def to_txt(cues: List[Cue]) -> str:
     return "".join(c.text.replace("\n", " ") + "\n" for c in _clean(cues))
+
+
+# ---------- reading speed ----------
+
+# Netflix's limit for adult programmes. Both styles use it: the eye reads a short vertical
+# line no faster than a two line subtitle.
+MAX_CPS = 17
+
+
+def cps(text: str, start: float, end: float) -> float:
+    """Characters per second: every character counts, a line break counts as one space."""
+    seconds = end - start
+    if seconds <= 0:
+        return float("inf")
+    return len(" ".join(text.split())) / seconds
 
 
 # ---------- vertical style (reels, shorts): short single lines ----------
@@ -111,7 +156,7 @@ def build_vertical_cues(words: List[dict]) -> List[Cue]:
             end = words[j]["end"]
             j += 1
 
-        cues.append(Cue(start, end, line.strip()))
+        cues.append(Cue(start, end, line.strip(), words[i:j]))
         i = j
 
     return cues
@@ -125,6 +170,7 @@ SENTENCE_END_BONUS = 0.6
 PUNCT_BONUS = 0.3
 PAUSE_S = 0.5
 PAUSE_BONUS = 0.3
+TOO_FAST_PENALTY = 1.0      # outweighs every other preference: a cue must be readable first
 
 
 def _split_in_two(text: str):
@@ -162,9 +208,13 @@ def _readable(words: List[dict]) -> bool:
     return _fits(_text_of(words)) and words[-1]["end"] - words[0]["start"] <= MAX_CUE_DURATION_S
 
 
+def _too_fast(words: List[dict]) -> bool:
+    return cps(_text_of(words), words[0]["start"], words[-1]["end"]) > MAX_CPS
+
+
 def _best_cut(words: List[dict]) -> int:
-    """Where to cut a run of words in two: near the middle, but rather at the end of a sentence,
-    at a comma, or at a pause in the speech."""
+    """Where to cut a run of words in two: where both parts can be read in time, near the middle,
+    but rather at the end of a sentence, at a comma, or at a pause in the speech."""
     total = len(_text_of(words))
     best, best_score = 1, None
     for i in range(1, len(words)):
@@ -177,6 +227,7 @@ def _best_cut(words: List[dict]) -> int:
             score -= PUNCT_BONUS
         if words[i]["start"] - words[i - 1]["end"] >= PAUSE_S:
             score -= PAUSE_BONUS
+        score += TOO_FAST_PENALTY * (_too_fast(words[:i]) + _too_fast(words[i:]))
         if best_score is None or score < best_score:
             best, best_score = i, score
     return best
@@ -184,7 +235,7 @@ def _best_cut(words: List[dict]) -> int:
 
 def _split_segment(words: List[dict]) -> List[Cue]:
     if len(words) == 1 or _readable(words):
-        return [Cue(words[0]["start"], words[-1]["end"], wrap_two_lines(_text_of(words)))]
+        return [Cue(words[0]["start"], words[-1]["end"], wrap_two_lines(_text_of(words)), words)]
     cut = _best_cut(words)
     return _split_segment(words[:cut]) + _split_segment(words[cut:])
 
@@ -199,7 +250,7 @@ def build_default_cues(segments: List[dict]) -> List[Cue]:
         words = [w for w in seg.get("words") or [] if w["text"].strip()]
         readable = _fits(text) and seg["end"] - seg["start"] <= MAX_CUE_DURATION_S
         if readable or not words:
-            cues.append(Cue(seg["start"], seg["end"], wrap_two_lines(text)))
+            cues.append(Cue(seg["start"], seg["end"], wrap_two_lines(text), words))
         else:
             cues.extend(_split_segment(words))
     return cues

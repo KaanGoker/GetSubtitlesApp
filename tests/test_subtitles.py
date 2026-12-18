@@ -3,9 +3,11 @@ import re
 import pytest
 
 from app.subtitles import (
+    MAX_CPS,
     Cue,
     build_default_cues,
     build_vertical_cues,
+    cps,
     fmt_timestamp,
     to_srt,
     to_txt,
@@ -222,3 +224,63 @@ def test_default_split_prefers_a_pause_between_words():
     cues = build_default_cues([seg(" " + text, 0.0, words[-1]["end"], words)])
     assert cues[0].text.replace("\n", " ").endswith("nine")
     assert cues[1].start == 6.5
+
+
+# ---------- the words of each cue, for the editor ----------
+
+def test_vertical_cues_carry_their_words_with_probabilities():
+    words = spoken("one two three four five six seven eight nine ten eleven twelve")
+    for i, word in enumerate(words):
+        word["probability"] = i / 20
+    cues = build_vertical_cues(words)
+    assert len(cues) > 1
+    assert [w for c in cues for w in c.words] == words
+    for cue in cues:
+        assert "".join(w["text"] for w in cue.words).strip() == cue.text
+
+
+def test_default_cues_carry_their_words_also_when_a_segment_is_split():
+    long_words = spoken("This sentence is clearly longer than forty-two characters and goes "
+                        "on for a while longer still.")
+    short_words = spoken("Short one.", start=20.0)
+    cues = build_default_cues([seg(_joined(long_words), 0.0, long_words[-1]["end"], long_words),
+                               seg(" Short one.", 20.0, 20.8, short_words)])
+    assert len(cues) >= 3
+    assert [w for c in cues for w in c.words] == long_words + short_words
+
+
+def test_cues_without_word_times_have_no_words_and_compare_by_text_and_time():
+    cue = build_default_cues([seg(" Hello.", 0.0, 1.0)])[0]
+    assert cue.words == []
+    assert cue == Cue(0.0, 1.0, "Hello.")
+
+
+def _joined(words):
+    return "".join(w["text"] for w in words)
+
+
+# ---------- reading speed ----------
+
+def test_reading_speed_limit_is_17_characters_a_second():
+    assert MAX_CPS == 17
+
+
+def test_reading_speed_counts_every_character_and_a_line_break_as_a_space():
+    assert cps("Hello\nthere.", 0.0, 2.0) == 6.0
+    assert cps("  Hello   there. ", 1.0, 3.0) == 6.0
+
+
+def test_reading_speed_of_a_cue_without_time_is_infinite():
+    assert cps("Hello", 2.0, 2.0) == float("inf")
+
+
+def test_default_split_keeps_each_cue_readable_rather_than_cutting_at_a_fast_sentence_end():
+    # A quick first sentence, then slow speech: the end of the sentence alone would be read at 23 cps.
+    words = (spoken("Right, so here we go.", per_word=0.18)
+             + spoken("Now listen to me very carefully my friend because this matters", start=0.9, per_word=0.6))
+    text = " ".join(x["text"].strip() for x in words)
+    cues = build_default_cues([seg(" " + text, 0.0, words[-1]["end"], words)])
+    assert len(cues) == 2
+    assert cues[0].text.replace("\n", " ") != "Right, so here we go."
+    assert all(cps(c.text, c.start, c.end) <= MAX_CPS for c in cues)
+    assert " ".join(c.text.replace("\n", " ") for c in cues) == text

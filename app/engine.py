@@ -1,4 +1,5 @@
 """Whisper models: loading, caching, and one transcription call that returns plain data."""
+import re
 import sys
 import threading
 from pathlib import Path
@@ -17,10 +18,32 @@ COMPUTE_TYPES = {
 }
 COMPUTE_FALLBACKS = {"cuda": ["float16", "float32"], "cpu": ["int16", "float32"]}
 
+# With gpu_batched on, the GPU decodes this many 30 second windows at once (faster-whisper's own
+# default). It is off by default: batches dropped the opening words after a pause in the eval
+# (eval/results/batch-check.json). The CPU always keeps one window at a time.
+BATCH_SIZE = 8
+
+# Errors that say the GPU libraries or the driver are missing. A retry cannot fix these.
+_GPU_SETUP_ERROR = re.compile(
+    r"not found or cannot be loaded|could not load library|unable to load any of|"
+    r"cannot open shared object|dll load failed|cuda driver version|no cuda-capable device",
+    re.IGNORECASE)
+
+
+def gpu_setup_error(error: BaseException) -> bool:
+    """True when the GPU cannot work in this session (missing cuBLAS or cuDNN, no driver),
+    False for an error that may pass, such as running out of graphics memory."""
+    return bool(_GPU_SETUP_ERROR.search(str(error)))
+
 
 def _default_factory(model_id, device, compute_type):
     from faster_whisper import WhisperModel
     return WhisperModel(model_id, device=device, compute_type=compute_type)
+
+
+def _default_batched(model):
+    from faster_whisper import BatchedInferencePipeline
+    return BatchedInferencePipeline(model)
 
 
 def cuda_lib_dirs(search_paths) -> list:
@@ -169,14 +192,19 @@ class Engine:
                  model_factory: Callable = _default_factory,
                  detect_device: Callable[[], str] = _default_detect_device,
                  models_dir: Optional[Path] = None,
-                 download: Callable[[str, Callable[[float], None]], str] = _default_download):
+                 download: Callable[[str, Callable[[float], None]], str] = _default_download,
+                 batched_factory: Callable = _default_batched,
+                 gpu_batched: bool = False):
         self._factory = model_factory
+        self._batched = batched_factory
+        self._gpu_batched = gpu_batched
         self._download = download
         self._detect_device = detect_device
         self._models_dir = Path(models_dir) if models_dir else _default_models_dir()
         self._cache = {}  # (choice, device) -> (model, compute_type)
         self._gpu_broken = False
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()           # the cache
+        self._load_lock = threading.Lock()      # one load at a time; a download holds it for minutes
 
     @property
     def models_dir(self) -> Path:
@@ -193,9 +221,10 @@ class Engine:
         return "cpu" if self._gpu_broken else self._detect_device()
 
     def _load(self, choice: str, device: str, on_download: Optional[Callable[[float], None]] = None):
-        with self._lock:
-            if (choice, device) in self._cache:
-                return self._cache[(choice, device)]
+        with self._load_lock:
+            with self._lock:
+                if (choice, device) in self._cache:
+                    return self._cache[(choice, device)]
             size = MODEL_SIZES[choice]
             local = self._models_dir / size
             if local.exists():
@@ -216,7 +245,8 @@ class Engine:
                     print(f"[GETSUBTITLES] Failed compute_type={compute_type}: {e}")
                     last_err = e
                     continue
-                self._cache[(choice, device)] = (model, compute_type)
+                with self._lock:
+                    self._cache[(choice, device)] = (model, compute_type)
                 return model, compute_type
             raise RuntimeError(f"Could not load the model on {device}. Last error: {last_err}")
 
@@ -224,29 +254,46 @@ class Engine:
                    on_progress: Optional[Callable[[float], None]] = None,
                    on_status: Optional[Callable[[str], None]] = None,
                    should_cancel: Optional[Callable[[], bool]] = None,
-                   on_download: Optional[Callable[[float], None]] = None) -> dict:
+                   on_download: Optional[Callable[[float], None]] = None,
+                   hotwords: Optional[str] = None) -> dict:
+        """hotwords: names and terms the model should expect, as plain text."""
         if model_choice not in MODEL_SIZES:
             raise ValueError(f"Unknown model: {model_choice}")
         if model_choice == "turbo" and task == "translate":
             model_choice = "best"  # the turbo model was not trained to translate
 
         device = self.device
-        callbacks = (on_progress, on_status, should_cancel, on_download)
-        try:
-            return self._run(wav_path, model_choice, device, language, task, *callbacks)
-        except Cancelled:
-            raise
-        except Exception as e:
-            if device != "cuda":
+        job = dict(language=language, task=task, hotwords=hotwords or None, on_progress=on_progress,
+                   on_status=on_status, should_cancel=should_cancel, on_download=on_download)
+        if device != "cuda":
+            return self._run(wav_path, model_choice, device, batched=False, **job)
+        return self._run_on_gpu(wav_path, model_choice, job)
+
+    def _run_on_gpu(self, wav_path, choice: str, job: dict) -> dict:
+        """An error on the GPU that may pass gets one more try there (without batches, if they are
+        on); then this job goes to the CPU. Missing GPU libraries send this job and every later
+        one to the CPU."""
+        for batched in ((True, False) if self._gpu_batched else (False, False)):
+            try:
+                return self._run(wav_path, choice, "cuda", batched=batched, **job)
+            except Cancelled:
                 raise
+            except Exception as e:
+                error = e
+                if gpu_setup_error(e):
+                    break
+                print(f"[GETSUBTITLES] GPU run failed: {e}")
+        if gpu_setup_error(error):
             # Typical case: the GPU is there but its cuDNN/cuBLAS libraries are not.
-            print(f"[GETSUBTITLES] GPU run failed, retrying on CPU: {e}")
+            print(f"[GETSUBTITLES] GPU libraries missing, using the CPU from now on: {error}")
             self._gpu_broken = True
             with self._lock:
-                self._cache.pop((model_choice, "cuda"), None)
-            return self._run(wav_path, model_choice, "cpu", language, task, *callbacks)
+                self._cache.pop((choice, "cuda"), None)
+        else:
+            print("[GETSUBTITLES] GPU failed twice, this job runs on the CPU")
+        return self._run(wav_path, choice, "cpu", batched=False, **job)
 
-    def _run(self, wav_path, choice, device, language, task,
+    def _run(self, wav_path, choice, device, *, batched, language, task, hotwords,
              on_progress, on_status, should_cancel, on_download) -> dict:
         if on_status:
             on_status("loading_model")
@@ -254,15 +301,22 @@ class Engine:
         if on_status:
             on_status("transcribing")
 
-        segments_iter, info = model.transcribe(
-            str(wav_path),
+        options = dict(
             task=task,
             language=language,
             word_timestamps=True,
             vad_filter=True,
             # Detect the language on speech from up to two minutes, not only the first 30 seconds.
             language_detection_segments=4,
+            # Never with a prefix: faster-whisper drops the hotwords when a prefix is set.
+            hotwords=hotwords,
         )
+        if batched:
+            # Timestamps on, so segments end at sentences as they do without batches.
+            segments_iter, info = self._batched(model).transcribe(
+                str(wav_path), batch_size=BATCH_SIZE, without_timestamps=False, **options)
+        else:
+            segments_iter, info = model.transcribe(str(wav_path), **options)
         duration = float(info.duration or 0.0)
 
         segments = []
@@ -274,7 +328,8 @@ class Engine:
                 "start": float(seg.start),
                 "end": float(seg.end),
                 "words": [
-                    {"text": w.word, "start": float(w.start), "end": float(w.end)}
+                    {"text": w.word, "start": float(w.start), "end": float(w.end),
+                     "probability": float(getattr(w, "probability", 1.0))}
                     for w in (seg.words or [])
                     if w.start is not None and w.end is not None
                 ],

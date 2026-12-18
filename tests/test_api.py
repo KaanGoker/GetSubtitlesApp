@@ -301,3 +301,34 @@ def test_shutdown_needs_the_right_token(make_client):
     assert exits == []
     assert client.post("/shutdown", headers={"X-Token": "secret"}).status_code == 200
     assert exits == [1]
+
+
+# ---------- names and terms ----------
+
+def calls_of_this_test(tmp_path):
+    """The model calls of this test's app, not of jobs another test left in its line."""
+    return [c for c in FakeWhisper.calls if c["wav_path"].startswith(str(tmp_path))]
+
+
+def test_names_and_terms_reach_the_model(client, media, tmp_path):
+    _, info = run_job(client, media["one"], hotwords="  Kaan Goker,\n Leuven,  Klikers ")
+    assert info["status"] == "done"
+    assert calls_of_this_test(tmp_path)[0]["hotwords"] == "Kaan Goker, Leuven, Klikers"
+
+
+def test_no_names_and_terms_send_none(client, media, tmp_path):
+    run_job(client, media["one"], hotwords="   ")
+    run_job(client, media["one"])
+    assert [c["hotwords"] for c in calls_of_this_test(tmp_path)] == [None, None]
+
+
+@pytest.mark.parametrize("value", ["x" * 201, "Kaan\x00Goker", 5])
+def test_names_and_terms_that_are_too_long_or_odd_are_refused(client, media, value):
+    upload_id = upload(client, media["one"]).json()["upload_id"]
+    assert start(client, upload_id, hotwords=value).status_code == 422
+
+
+def test_each_file_of_a_batch_carries_its_names_and_terms(client, media, tmp_path):
+    for path in (media["one"], media["two"]):
+        run_job(client, path, hotwords="Tilki")
+    assert [c["hotwords"] for c in calls_of_this_test(tmp_path)] == ["Tilki", "Tilki"]
